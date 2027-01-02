@@ -55,7 +55,7 @@ def _latest(proj, decisions: dict[str, str]) -> tuple[dict[str, dict], str]:
         head = ""
         while page := event_store.read_after(
             proj, after, types=[SUPPORT_MOVED], limit=event_store.MAX_PAGE,
-            _graph_only=graph_only,
+            _graph_only=graph_only, _support_lock=not graph_writes and after == 0,
         ):
             for event in page:
                 decision = event["payload"]["id"]
@@ -157,9 +157,11 @@ def record_movements(sdk, dreamer, result: dict) -> None:
                         appended = event_store.append_event(
                             proj, event_store.next_seq(proj), SUPPORT_MOVED, payload, event_id,
                             mirror_tenant=getattr(sdk, "_record_tenant", None) or None,
-                            _support_head=head,
+                            _support_head=head, _support_epoch=epoch,
                         )
                     except event_store.SupportParentChanged:
+                        if sdk._ep_epoch() != epoch:
+                            break
                         latest, head = _latest(proj, decisions)
                         continue
                     if appended:

@@ -946,3 +946,90 @@ def test_hidden_support_movement_does_not_expire_scoped_cursor(sdk, monkeypatch)
         event_store.purge_overflow(proj, max_events=0)
         with pytest.raises(ValueError, match="cursor expired"):
             sdk.poll_events(after=cursor)
+
+
+def test_passive_append_loss_does_not_degrade_scoped_poll(sdk, monkeypatch):
+    from tortoise import event_store
+    from tortoise.ep_visibility import ep_visibility_scope
+    from tortoise.shared_state.events import SUPPORT_MOVED
+
+    monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "graph")
+    subject = sdk._create_point("statement", "Visible event subject")["id"]
+    proj = sdk._get_proj()
+    query = type(proj.g).query
+
+    def refuse_passive(graph, statement, *args, **kwargs):
+        if statement.endswith("RETURN e.event_id") and kwargs.get("params", {}).get("type") == SUPPORT_MOVED:
+            raise RuntimeError("passive insert refused")
+        return query(graph, statement, *args, **kwargs)
+
+    monkeypatch.setattr(type(proj.g), "query", refuse_passive)
+    try:
+        assert not event_store.append_event(
+            proj, event_store.next_seq(proj), SUPPORT_MOVED, {"id": subject}, "lost-passive")
+        with ep_visibility_scope({subject}):
+            assert any(row["payload"].get("id") == subject for row in sdk.poll_events()["events"])
+        with pytest.raises(event_store.ChangeFeedDegraded, match=SUPPORT_MOVED):
+            sdk.poll_events()
+
+        event_store.record_degraded(
+            proj, "append", "PointAdded", "lost-ordinary", RuntimeError("ordinary insert refused"))
+        event_store.record_degraded(
+            proj, "append", SUPPORT_MOVED, "lost-passive-again", RuntimeError("passive insert refused"))
+        with ep_visibility_scope({subject}):
+            with pytest.raises(event_store.ChangeFeedDegraded, match="PointAdded") as error:
+                sdk.poll_events()
+            assert SUPPORT_MOVED not in str(error.value)
+            assert "passive insert refused" not in str(error.value)
+    finally:
+        event_store.clear_degraded(proj.graph_name)
+
+
+def test_support_rejects_older_append_after_newer_no_movement(sdk, monkeypatch):
+    from types import SimpleNamespace
+
+    from tortoise import event_store, support_drift
+    from tortoise.shared_state.events import SUPPORT_MOVED
+
+    a, b = [sdk._create_point("statement", text)["id"]
+            for text in ("Original", "Challenger")]
+    sdk._set_point_baseline(a, 1.2, 1, source="set-by-author")
+    decision = sdk._write_question(
+        ["original", "challenger"], [], 0, option_entities=[a, b])["decision_id"]
+    close_scores = {option: row["value"] for option, row in _close(sdk, decision).items()}
+    evidence = sdk._create_point("statement", "Audit supports challenger")["id"]
+    sdk._set_point_baseline(evidence, 90, 1, source="set-by-author")
+    sdk._create_operator("IMPL", evidence, [b])
+
+    append = event_store.append_event
+    rank = sdk._rank_options
+    interleaved = False
+
+    def finish_newer_refresh(proj, seq, type_, payload, event_id, **kwargs):
+        nonlocal interleaved
+        if type_ == SUPPORT_MOVED and not interleaved:
+            interleaved = True
+            newer_epoch = sdk._advance_ep_version()
+
+            def rank_at_close(decision_id):
+                result = rank(decision_id)
+                result["options"] = [
+                    {**row, "confidence": close_scores[row["option_id"]]}
+                    for row in result["options"]
+                ]
+                result["basis"] = {**result["basis"], "ep_version": newer_epoch}
+                return result
+
+            with monkeypatch.context() as patch:
+                patch.setattr(sdk, "_rank_options", rank_at_close)
+                support_drift.record_movements(
+                    sdk, SimpleNamespace(_last_belief_write_count=1, _last_run_ep_version=newer_epoch),
+                    {"affected_claims": [b]},
+                )
+            assert sdk.poll_events(types=[SUPPORT_MOVED])["events"] == []
+        return append(proj, seq, type_, payload, event_id, **kwargs)
+
+    monkeypatch.setattr(event_store, "append_event", finish_newer_refresh)
+    sdk._dream(mode="local", require_calibration=False)
+    assert interleaved
+    assert sdk.poll_events(types=[SUPPORT_MOVED])["events"] == []

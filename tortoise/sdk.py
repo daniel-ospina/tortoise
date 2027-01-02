@@ -21925,6 +21925,20 @@ class TortoiseSDK:
         # per process, so steady-state polls are read-only. Best-effort — a
         # purge failure never blocks the poll.
         self._maybe_purge_events(proj)
+        from .ep_visibility import (
+            current_visibility_frame,
+            is_id_visible,
+            is_operator_payload,
+            operator_visible_endpoints,
+            resolve_visible_ids,
+            strip_internal_ep_props,
+        )
+        from .shared_state.events import POLL_ONLY_EVENT_TYPES
+
+        # A global score depends on historical inputs we cannot authorize
+        # from today's menu. Even a space-only restriction must hide the row.
+        exclude = tuple(POLL_ONLY_EVENT_TYPES) if current_visibility_frame() else ()
+
         # #9208: THIS graph's change-feed write was REFUSED or lost, so a short
         # page cannot be told from a quiet stream. Refusing to answer is the
         # whole point of the named degraded state: the alternative is returning
@@ -21938,7 +21952,7 @@ class TortoiseSDK:
         # that has no one to acknowledge it) and let `:GraphEvent` grow
         # unbounded on a graph nobody can poll. The purge cannot change the
         # answer: it is `try`-wrapped and never raises.
-        state = degraded(proj)
+        state = degraded(proj, scoped=bool(exclude))
         if state is not None:
             # ⚠️ THE REMEDY IS ADDRESSED TO THE OPERATOR, NOT TO THIS CALLER
             # (#9208 review): the recipient here is an HTTP client, and the
@@ -21986,20 +22000,6 @@ class TortoiseSDK:
                 "`GET /health` reports it under `change_feed`, so the worker "
                 "holding it can be found. The missing events are NOT recovered "
                 "by a later successful write (#9208)" + first)
-        from .ep_visibility import (
-            current_visibility_frame,
-            is_id_visible,
-            is_operator_payload,
-            operator_visible_endpoints,
-            resolve_visible_ids,
-            strip_internal_ep_props,
-        )
-        from .shared_state.events import POLL_ONLY_EVENT_TYPES
-
-        # A global score depends on historical inputs we cannot authorize
-        # from today's menu. Even a space-only restriction must hide the row.
-        exclude = tuple(POLL_ONLY_EVENT_TYPES) if current_visibility_frame() else ()
-
         # Expired-cursor check: a NON-ZERO cursor pointing below the graph's
         # min seq was purged/compacted. after_seq == 0 is the "from the start"
         # sentinel (after=None) — it never expires, it just returns all

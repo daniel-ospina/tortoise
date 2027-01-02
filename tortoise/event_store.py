@@ -97,7 +97,7 @@ logger = logging.getLogger(__name__)
 
 
 class SupportParentChanged(RuntimeError):
-    """Another support movement committed before the conditional append."""
+    """The support head or EP epoch changed before the conditional append."""
 
 
 class ChangeFeedDegraded(RuntimeError):
@@ -160,6 +160,8 @@ class RecordCoverageRefused(ChangeFeedDegraded):
 #: allocator ceiling on purpose), which is the same over-read in the other
 #: direction.
 _DEGRADED: dict[tuple[str, str], dict[str, Any]] = {}
+# Retain ordinary losses independently so scoped errors never describe passive rows.
+_SCOPED_DEGRADED: dict[tuple[str, str], dict[str, Any]] = {}
 
 #: Guards `_DEGRADED`, because it is touched from BOTH thread populations.
 #:
@@ -328,25 +330,29 @@ def record_degraded(proj, stage: str, event_type: str, event_id: str | None,
     the two cannot record different diagnoses for the same failure, and so a
     reader has one place to look.
     """
+    from .shared_state.events import POLL_ONLY_EVENT_TYPES
+
     key = _graph_key(proj)
     error = f"{type(exc).__name__}: {exc}"[:400]
     with _DEGRADED_LOCK:
-        previous = _DEGRADED.get(key)
-        state = {
-            "graph": key[1],
-            "stage": stage,
-            "event_type": event_type,
-            "event_id": event_id,
-            "error": error,
-            "first_stage": stage if previous is None else previous["first_stage"],
-            "first_error": error if previous is None else previous["first_error"],
-            "lost": 1 if previous is None else int(previous["lost"]) + 1,
-        }
-        _DEGRADED[key] = state
+        states = (_DEGRADED,) if event_type in POLL_ONLY_EVENT_TYPES else (_SCOPED_DEGRADED, _DEGRADED)
+        for feed in states:
+            previous = feed.get(key)
+            state = {
+                "graph": key[1],
+                "stage": stage,
+                "event_type": event_type,
+                "event_id": event_id,
+                "error": error,
+                "first_stage": stage if previous is None else previous["first_stage"],
+                "first_error": error if previous is None else previous["first_error"],
+                "lost": 1 if previous is None else int(previous["lost"]) + 1,
+            }
+            feed[key] = state
         return state
 
 
-def degraded(proj) -> dict[str, Any] | None:
+def degraded(proj, *, scoped: bool = False) -> dict[str, Any] | None:
     """This graph's named degraded state, or ``None`` when its feed is healthy.
 
     Deliberately LOCK-FREE, unlike the three writers under `_DEGRADED_LOCK`: a
@@ -357,7 +363,7 @@ def degraded(proj) -> dict[str, Any] | None:
     emitting thread's error path for no gain. Keep it that way: this is a single
     lookup, NOT a read-modify-write (the writers are the read-modify-writes).
     """
-    return _DEGRADED.get(_graph_key(proj))
+    return (_SCOPED_DEGRADED if scoped else _DEGRADED).get(_graph_key(proj))
 
 
 def degraded_graphs() -> list[dict[str, Any]]:
@@ -416,12 +422,13 @@ def clear_degraded(graph_name: str | None = None) -> None:
     worker needs it.
     """
     with _DEGRADED_LOCK:
-        if graph_name is None:
-            _DEGRADED.clear()
-            return
-        for key, state in list(_DEGRADED.items()):
-            if state["graph"] == str(graph_name):
-                _DEGRADED.pop(key, None)
+        for feed in (_DEGRADED, _SCOPED_DEGRADED):
+            if graph_name is None:
+                feed.clear()
+            else:
+                for key in list(feed):
+                    if key[1] == str(graph_name):
+                        feed.pop(key, None)
 
 
 _SCHEMA_ATTR = "_tortoise_event_schema"
@@ -934,7 +941,8 @@ def reestablish_watermark(proj, carried_last_seq: int | None, *,
 def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
                  ts: str | None = None, *,
                  mirror_tenant: tuple[str, str] | None = None,
-                 _support_head: str | None = None) -> bool:
+                 _support_head: str | None = None,
+                 _support_epoch: int | None = None) -> bool:
     """Append a :GraphEvent node. True on append; False on a dup-skip OR a
     refused/failed write (the two are told apart below — do not read `False` as
     "nothing happened").
@@ -974,7 +982,8 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
     if not event_record.writes_to_graph():
         return _write_record_append(
             proj, seq=seq, ts=ts, type_=type_, payload=payload,
-            event_id=event_id, tenant=mirror_tenant, support_head=_support_head)
+            event_id=event_id, tenant=mirror_tenant, support_head=_support_head,
+            support_epoch=_support_epoch)
     # Dedup by event_id — APP-SIDE pre-check (FalkorDBLite has no
     # GRAPH.CONSTRAINT support; the unique constraint stays as the production
     # belt on FalkorDB Cloud, this check is the suspenders that also work in
@@ -1009,12 +1018,18 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
                     "WITH previous WHERE coalesce(previous.event_id, '') = $head "
                     "AND coalesce(previous.seq, 0) < $seq "
                 )
+            if _support_epoch is not None:
+                params["epoch"] = _support_epoch
+                guard += (
+                    "OPTIONAL MATCH (meta:EpMeta) "
+                    "WITH meta WHERE coalesce(meta.ep_version, 0) = $epoch "
+                )
             result = proj.g.query(
                 guard + "CREATE (e:GraphEvent {seq:$seq, ts:$ts, type:$type, "
                 "event_id:$event_id, payload:$payload}) RETURN e.event_id",
                 params=params,
             )
-            if _support_head is not None and not result.result_set:
+            if (_support_head is not None or _support_epoch is not None) and not result.result_set:
                 raise SupportParentChanged
     except SupportParentChanged:
         raise
@@ -1070,7 +1085,8 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
 
 def _write_record_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
                          event_id: str,
-                         tenant: tuple[str, str] | None, support_head: str | None = None) -> bool:
+                         tenant: tuple[str, str] | None, support_head: str | None = None,
+                         support_epoch: int | None = None) -> bool:
     """`append_event`'s ``record_only`` arm — the record is the event's ONLY home.
 
     ⛔ THE FAILURE SEMANTICS ARE NOT THE MIRROR'S. On every graph-writing rung a
@@ -1087,6 +1103,11 @@ def _write_record_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
     """
     from . import event_record
 
+    def epoch_matches() -> bool:
+        rows = proj.g.ro_query("MATCH (m:EpMeta) RETURN m.ep_version").result_set
+        current_epoch = (rows[0][0] or 0) if rows else 0
+        return current_epoch == support_epoch
+
     try:
         # ⛔ THE SAME RESOLUTION THE READERS USE (review P2). The hosted lane
         # carries the tenant BY VALUE on the SDK/projection and enters no ambient
@@ -1098,7 +1119,8 @@ def _write_record_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
             seq, type_, event_id, payload, ts=ts,
             tenant=tenant or event_record.resolve_tenant_for_proj(proj),
             graph=str(getattr(proj, "graph_name", None) or ""),
-            **({"_support_head": support_head} if support_head is not None else {}))
+            **({"_support_head": support_head} if support_head is not None else {}),
+            **({"_support_epoch_matches": epoch_matches} if support_epoch is not None else {}))
     except Exception as exc:  # noqa: BLE001, RUF100
         # The pre-insert prologue (`record_writer`'s DSN/tenant resolution) can
         # raise; the INSERT itself reports through the outcome. Neither is silent.
@@ -1327,7 +1349,7 @@ MAX_PAGE = 1000
 
 def read_after(proj, after_seq: int, types: list[str] | None = None,
                limit: int = 100, *, exclude_types: Sequence[str] = (),
-               _graph_only: bool = False) -> list[dict]:
+               _graph_only: bool = False, _support_lock: bool = False) -> list[dict]:
     """Return events with seq > after_seq, ordered seq ASC, deduped by event_id.
 
     `types` filters by event type if provided. Exclusions apply before paging,
@@ -1401,7 +1423,8 @@ def read_after(proj, after_seq: int, types: list[str] | None = None,
     from . import event_record
 
     if not _graph_only and event_record.reads_from_record():
-        return _read_after_record(proj, after_seq, types, limit, exclude_types)
+        return _read_after_record(proj, after_seq, types, limit, exclude_types,
+                                  _support_lock=_support_lock)
     params: dict = {"after": int(after_seq), "limit": limit}
     if types:
         params["types"] = list(types)
@@ -1435,7 +1458,8 @@ def read_after(proj, after_seq: int, types: list[str] | None = None,
 
 
 def _read_after_record(proj, after_seq: int, types: list[str] | None,
-                       limit: int, exclude_types: Sequence[str] = ()) -> list[dict]:
+                       limit: int, exclude_types: Sequence[str] = (), *,
+                       _support_lock: bool = False) -> list[dict]:
     """`read_after`'s ``record_read`` arm — the SAME page, from the record home."""
     from . import event_record
 
@@ -1462,7 +1486,8 @@ def _read_after_record(proj, after_seq: int, types: list[str] | None,
         return event_record.record_rows(
             conn, org_id=org_id, graph_id=graph_id,
             after_seq=int(after_seq), types=types, limit=limit,
-            exclude_types=exclude_types)
+            exclude_types=exclude_types,
+            **({"_support_lock": True} if _support_lock else {}))
     finally:
         with contextlib.suppress(Exception):
             conn.close()
