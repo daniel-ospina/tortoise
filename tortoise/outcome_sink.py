@@ -1267,8 +1267,9 @@ class OutcomeSink:
                 "SQLite outcome ledger name is occupied by a non-table object",
             )
         try:
+            # SQLite resolves even the insert-only column before returning an empty result.
             row = conn.execute(
-                "SELECT schema_version, payload_json FROM outcome_sink_receipts "
+                "SELECT schema_version, payload_json, ingested_at FROM outcome_sink_receipts "
                 "WHERE graph_id=? AND receipt_id=? AND window=?",
                 key,
             ).fetchone()
@@ -1287,7 +1288,7 @@ class OutcomeSink:
             ) from exc
         if row is None:
             return None
-        if len(row) != 2 or row[0] != OUTCOME_SINK_SCHEMA_VERSION:
+        if len(row) != 3 or row[0] != OUTCOME_SINK_SCHEMA_VERSION:
             raise OutcomeSinkCorruptionError(
                 "SQLite outcome receipt has invalid schema_version",
             )

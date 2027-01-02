@@ -1780,9 +1780,11 @@ class TestBillingSupabaseStore:
         assert r2.json()["portal_url"] == "https://billing.stripe.com/p/cus_wh_1"
 
     def test_webhook_superseded_subscription_does_not_demote_org_row(
-            self, monkeypatch, sb):
+            self, monkeypatch, sb, caplog):
         """#8940 on the production lane: the orgs row's subscription_id is
         authoritative, so an old subscription's delete is acked, not applied."""
+        import logging
+
         tc, fake = sb
         row = fake.tables["organizations"][0]
         row["stripe_customer_id"] = "cus_1"
@@ -1794,12 +1796,25 @@ class TestBillingSupabaseStore:
             lambda self, raw, sig: {
                 "id": "evt_sb_old", "type": "customer.subscription.deleted",
                 "data": {"object": {"id": "sub_old", "customer": "cus_1"}}})
-        r = tc.post("/webhooks/stripe", content=b"{}",
-                    headers={"stripe-signature": "t=1,v1=x"})
+        with caplog.at_level(logging.WARNING):
+            r = tc.post("/webhooks/stripe", content=b"{}",
+                        headers={"stripe-signature": "t=1,v1=x"})
         assert r.status_code == 200, r.text
         assert row["tier"] == "team", "an OLD subscription's delete must not demote"
         assert row["subscription_status"] == "active"
         assert row["subscription_id"] == "sub_new"
+
+        assert "sub_old" not in caplog.text
+        assert "sub_new" not in caplog.text
+        assert any(
+            record.name == "tortoise.hosted_api"
+            and record.levelno == logging.WARNING
+            and all(value in record.getMessage() for value in (
+                "superseded subscription", "customer.subscription.deleted",
+                "evt_sb_old", self.ORG_ID,
+            ))
+            for record in caplog.records
+        )
 
     def test_checkout_reuses_the_stored_customer(self, monkeypatch, sb):
         """The stored-mirror guard reads the orgs row: a bound customer is
