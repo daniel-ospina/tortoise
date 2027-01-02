@@ -615,6 +615,10 @@ def test_capture_limits_cohort_credit_and_metadata_single_flight(
             with pytest.raises(cohort_cost.CohortCostCapExceeded):
                 await t
         assert len(calls) == 1
+        # The cohort cap is an unbounded await: it must sit on the gate lane, never
+        # on the 1-worker capture-CPU lane that windowing needs (#18011 R4).
+        assert calls[0].startswith("tortoise-capture-gate"), calls
+        assert not calls[0].startswith("tortoise-capture-cpu")
         assert not ha._GATE_FLIGHTS.get(asyncio.get_running_loop())
 
     asyncio.run(_run_cohort())
