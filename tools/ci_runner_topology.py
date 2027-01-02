@@ -103,17 +103,10 @@ The DESIRED topology this tool produces (`--engage`):
 `ubuntu-latest` ATTACHED to the x64 pool, so queueing `ubuntu-latest` work has a
 runner to reach.
 
-⛔ THE ENGAGING ARM IS CAPPED, BECAUSE THE GATE THAT OWNS THE LABEL CAPS ITS OWN.
-`agent-infra/scripts/ci_runner_gate.sh` bounds an engaging pass at
-`FALLBACK_ARM_MAX` (default 3, `arm_ids` takes `sort -n | awk 'NR<=n'` over the managed ids):
-OWNER RULING 2026-11-02, daniel-ospina/tortoise#9878 — "what lands on the pool is bounded by
-FALLBACK_ARM_MAX, so queue length alone no longer decides how much contention a fallback
-creates". This tool READ that cap and did not apply it, so `apply` armed all 16 x64 runners —
-13 more than the containment the ruling records permits an engaging arm to touch (review
-finding, round 3). It now reads the SAME variable with the SAME default and ARMS AT MOST that
-many, ids ascending in the gate's own order. A carrier already beyond the cap is REPORTED as
-`over_cap` and left alone: removing the label is the destructive direction, which `--disengage`
-owns. Widening the arm is a recorded-decision change — the #10912 reopen, never a lane edit. The x64-ONLY form — the label stripped from every runner that is
+The engaging pass follows `ci_runner_gate.sh::arm_ids`. By default `all` arms every
+eligible online x64 runner. A numeric bound selects the lowest ids and reports remaining
+candidates in `over_cap`. Existing carriers beyond the bound keep their labels.
+The x64-ONLY form — the label stripped from every runner that is
 not x64 — is `--engage --strip-non-x64`, and it is NOT the default: removing the
 label is the step `#6897/#9878` own (`tools/ci_runner_labels.py` R2), and this
 PR's own body records it as not adoptable without a reopen. Under a bare `apply`
@@ -205,7 +198,7 @@ import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 #: The label `agent-infra/scripts/ci_runner_gate.sh` attaches to the self-hosted
 #: pool as a GitHub-hosted fallback (its `FALLBACK_LABEL` declaration). It promises an
@@ -257,18 +250,9 @@ VIOLATION_UNMEASURED_EMPTY_POOL = "UNMEASURED_EMPTY_POOL"
 #: default-direction fix was supposed to close, one layer down (an empty or fully-offline x64 arm).
 VIOLATION_ENGAGE_NO_X64_SERVER = "ENGAGE_PRODUCED_NO_X64_SERVER"
 
-#: The engaging-arm cap the OWNING gate applies, read from the SAME variable and with the SAME
-#: default (`agent-infra/scripts/ci_runner_gate.sh`, the `FALLBACK_ARM_MAX` declaration —
-#: `FALLBACK_ARM_MAX="${CI_GATE_FALLBACK_ARM_MAX:-3}"`; OWNER RULING 2026-11-02,
-#: daniel-ospina/tortoise#9878). One value, two readers: if this tool
-#: kept its own number the two would arm different amounts of the same pool and neither would be
-#: wrong by its own reading.
+#: Mirror the gate's FALLBACK_ARM_MAX declaration and keep unreadable input distinct from all.
 ARM_CAP_ENV = "CI_GATE_FALLBACK_ARM_MAX"
-ARM_CAP_DEFAULT = 3
-
-#: A cap that cannot be read is a REFUSAL, not an unbounded arm. `ci_runner_gate.sh` refuses the
-#: pass on a non-numeric value (`case "$FALLBACK_ARM_MAX" in ''|*[!0-9]*) return 1`), and the
-#: failure mode of guessing here is silent: arming the whole pool under a typo.
+ARM_CAP_DEFAULT = "all"
 VIOLATION_ARM_CAP_UNREADABLE = "ARM_CAP_UNREADABLE"
 
 #: `FALLBACK_ARM_MAX=0` is not "arm nothing quietly" — `ci_runner_gate.sh`'s `FALLBACK_ARM_MAX`
@@ -369,7 +353,7 @@ class Plan:
     #: previous, wider arm), keyed by runner name -> why. Reported, never written.
     over_cap: dict[str, str] = field(default_factory=dict)
     #: The cap this plan was bounded by; None means the configured value was not a legal cap.
-    arm_cap: int | None = None
+    arm_cap: Literal["all"] | int | None = None
     #: The runners this plan ARMS (the first `arm_cap` candidates, ids ascending). Empty for a
     #: disarm, and empty when the cap is unreadable — nothing was armed then.
     armed: list[str] = field(default_factory=list)
@@ -589,18 +573,14 @@ def violations(runners: Sequence[Runner]) -> list[Violation]:
     return found
 
 
-def fallback_arm_cap() -> int | None:
-    """The gate's engaging-arm cap, or None when the configured value is not a legal cap.
-
-    Read from `ARM_CAP_ENV` with the gate's own default, so the two readers of one ruling cannot
-    drift. An unset (or empty) value is the default; an unreadable one is None, which `plan`
-    treats as zero armable slots and `check` reports as `ARM_CAP_UNREADABLE` — the same
-    fail-closed direction the gate takes on the same input.
-    """
+def fallback_arm_cap() -> Literal["all"] | int | None:
+    """Use the gate default only when unset. Reject explicit empty input like arm_ids."""
     raw = os.environ.get(ARM_CAP_ENV)
-    if raw is None or raw == "":
+    if raw is None:
         return ARM_CAP_DEFAULT
-    if not raw.isdigit():
+    if raw == "all":
+        return "all"
+    if not raw.isascii() or not raw.isdigit():
         return None
     return int(raw)
 
@@ -728,21 +708,19 @@ def plan(
     *,
     engage: bool,
     strip_non_x64: bool = False,
-    arm_cap: int | object | None = _ARM_CAP_FROM_ENV,
+    arm_cap: Literal["all"] | int | object | None = _ARM_CAP_FROM_ENV,
 ) -> Plan:
     """The reconcile. Idempotent: an already-correct pool yields an empty Plan.
 
-    ⛔ THE ENGAGING ARM IS CAPPED AT THE GATE'S OWN BOUND (see the module docstring). `arm_cap`
-    defaults to the value read from `CI_GATE_FALLBACK_ARM_MAX`, which is the same variable
-    `agent-infra/scripts/ci_runner_gate.sh` reads; tests pass it explicitly so a test can never
-    depend on the ambient environment of the box it runs on.
+    By default, read the engaging bound from CI_GATE_FALLBACK_ARM_MAX.
     """
     cap = fallback_arm_cap() if arm_cap is _ARM_CAP_FROM_ENV else arm_cap
     result = Plan(arm_cap=cap)
     # The arm's candidates, ids ascending — `arm_ids`' order. `engage` only: a disarm is bounded
     # by nothing in the gate (`labels_for` strips every managed runner when the pass is off).
     armable = arm_order(runners) if engage else []
-    armed = {runner.name for runner in armable[: cap or 0]}
+    selected = armable if cap == "all" else armable[: cap or 0]
+    armed = {runner.name for runner in selected}
     result.armed = sorted(armed)
     for runner in sorted(runners, key=lambda r: r.name):
         why = unmanaged_reason(runner)

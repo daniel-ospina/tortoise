@@ -30,6 +30,11 @@ sys.path.insert(0, str(TOOL.parent))
 import ci_runner_topology as topo  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _clear_arm_cap(monkeypatch):
+    monkeypatch.delenv(topo.ARM_CAP_ENV, raising=False)
+
+
 def _runner(rid: int, name: str, labels: list[str], *, busy: bool = False, status: str = "online",
             read_only: frozenset[str] | None = None) -> dict:
     read_only = frozenset(topo.GITHUB_OWNED) if read_only is None else read_only
@@ -176,16 +181,9 @@ def test_applying_the_plan_satisfies_the_invariant():
     post = _post_pool(desired)
     assert topo.violations(post) == []
     assert topo.check(post, strip_non_x64=True)["ok"] is True
-    # ⛔ THE ARM IS CAPPED, SO "THE POOL SERVES" MEANS THE ARM, NOT ALL 16. `FALLBACK_ARM_MAX=3`
-    # (OWNER RULING 2026-11-02, #9878) bounds an engaging pass; this tool now reads that cap
-    # instead of arming the whole pool. The widened arm is expressible, and it is a DECISION —
-    # `arm_cap=16` here is the explicit form, not a default.
-    assert topo.check(post, strip_non_x64=True)["census"]["by_host"]["X64"]["serving_fallback"] == topo.ARM_CAP_DEFAULT
     # 15, not 16: `pi-runner-cell3-x64-9` (id 13) is OFFLINE in the measured fixture, and an
     # offline runner is not an arm slot.
-    wide = topo.plan(measured(), engage=True, strip_non_x64=True, arm_cap=16)
-    assert len(wide.armed) == 15, "an explicit wider cap must be honoured — the bound is read, not hardcoded"
-    assert topo.check(_post_pool(wide), strip_non_x64=True)["census"]["by_host"]["X64"]["serving_fallback"] == 15
+    assert topo.check(post, strip_non_x64=True)["census"]["by_host"]["X64"]["serving_fallback"] == 15
 
 
 def test_a_bare_engage_never_strips_a_non_x64_carrier_and_says_so():
@@ -204,9 +202,7 @@ def test_a_bare_engage_never_strips_a_non_x64_carrier_and_says_so():
         assert name in desired.owner_gated, f"the skipped strip for {name} must be REPORTED, never silent"
         assert topo.FALLBACK_LABEL in next(r for r in post if r.name == name).labels
     # The additive half still happens, and the un-healed defect is still a named violation.
-    assert desired.armed == ["cmux", "pi-runner-c5-x64-1", "pi-runner-c5-x64-2"], (
-        "the engaging arm is the first FALLBACK_ARM_MAX managed ids — the gate's own order"
-    )
+    assert len(desired.armed) == 15
     assert set(desired.changes) == set(desired.armed), "a bare engage attaches exactly the arm"
     assert {v.kind for v in topo.violations(post)} == {topo.VIOLATION_FALLBACK_ON_NON_X64}
     # …and the explicit flag closes it, so the owner-gated half is reachable, not dropped.
@@ -318,11 +314,9 @@ def test_cli_apply_dry_run_writes_nothing(tmp_path: Path):
     assert payload["dry_run"] is True
     assert payload["changes"], "the measured pool is not at the desired topology, so a plan must exist"
     assert all(record["applied"] is False for record in payload["changes"]), "a dry run must apply nothing"
-    # The arm attaches FALLBACK_ARM_MAX x64 runners ONLY: beyond it the runners are `over_cap`
-    # (reported, never written), and the 3 ARM64 carriers are owner-gated and left byte-identical.
-    assert len(payload["changes"]) == topo.ARM_CAP_DEFAULT
+    assert len(payload["changes"]) == 15
     assert payload["arm"] == [record["runner"] for record in payload["changes"]]
-    assert len(payload["over_cap"]) == 12, "the x64 runners the cap withheld are REPORTED, not silent"
+    assert not payload["over_cap"]
     assert set(payload["owner_gated"]) == {"pi-runner-vm-2", "pi-runner-vm-5", "pi-runner-vm-6"}
     # ⛔ THE PRE-FLIGHT MUST SPEAK BEFORE THE WRITE DOES. The projection is judged by the same
     # gates, so the dry run reports the violation the apply would leave behind.
@@ -489,8 +483,8 @@ def test_apply_reports_the_post_state_not_the_pre_state(monkeypatch, capsys):
     assert payload["ok_before"] is False, "the pre-state is the measured violation"
     assert payload["post"] is not None, "the run must READ THE POOL BACK after writing"
     assert payload["post"]["verdict"] == "OK", "the reported state must be the POST state"
-    assert payload["post"]["census"]["by_host"]["X64"]["serving_fallback"] == topo.ARM_CAP_DEFAULT, (
-        "the POST render counts the CAPPED arm the write produced"
+    assert payload["post"]["census"]["by_host"]["X64"]["serving_fallback"] == 15, (
+        "the POST render counts the online arm the write produced"
     )
     assert payload["ok"] is True
 
@@ -1022,8 +1016,8 @@ def test_engage_and_strip_non_x64_are_ONE_topology_not_a_conflict(tmp_path: Path
     # The x64-only topology reaches a clean pool — the owner-gated half is reachable BY FLAG.
     assert payload["post"]["ok"] is True, payload["post"]
     assert payload["owner_gated"] == {}
-    # 3 attaches (the capped arm) + 3 owner-gated strips = 6.
-    assert len(payload["changes"]) == topo.ARM_CAP_DEFAULT + 3
+    # 15 online attaches and 3 owner-gated strips.
+    assert len(payload["changes"]) == 15 + 3
     assert payload["arm_cap"] == topo.ARM_CAP_DEFAULT
 
 
@@ -1303,13 +1297,7 @@ def test_a_foreign_marker_is_a_violation_on_any_host():
     assert {v.kind for v in topo.violations([fine])} == set()
 
 
-# ------------------------------- the engaging arm is capped at the gate's own bound (#9878)
-#
-# OWNER RULING 2026-11-02 (daniel-ospina/tortoise#9878), held by
-# `agent-infra/scripts/ci_runner_gate.sh`: "what lands on the pool is bounded by
-# FALLBACK_ARM_MAX, so queue length alone no longer decides how much contention a fallback
-# creates". `tools/ci_runner_labels.py` CITED that cap and did not apply it, so `apply` armed all
-# 16 x64 runners — 13 more than the containment an engaging pass may touch (review round 3 P1).
+# Engaging limits and gate parity
 def _x64_pool(ids_and_names: list[tuple[int, str]], *, carriers: set[str] | None = None,
               offline: set[str] | None = None) -> list[topo.Runner]:
     carriers = carriers or set()
@@ -1353,9 +1341,10 @@ def _apply_to(pool, pending):
     return out
 
 
-def test_engage_arms_at_most_the_cap_lowest_id_first():
-    """The cap is the ARM's size, in the gate's order (`sort -n`), not "the first three names"."""
-    pending = topo.plan(_x64_pool(POOL_5), engage=True, arm_cap=3)
+def test_engage_arms_at_most_the_cap_lowest_id_first(monkeypatch):
+    monkeypatch.setenv(topo.ARM_CAP_ENV, "3")
+    pending = topo.plan(_x64_pool(POOL_5), engage=True)
+    assert pending.arm_cap == 3
     assert pending.armed == ["r1", "r2", "r3"], "ids ascending — name order would arm r5, r1, r3"
     assert set(pending.changes) == {"r1", "r2", "r3"}, (
         "arming more than the cap is the defect this test exists for: 16 armed vs a cap of 3"
@@ -1363,20 +1352,14 @@ def test_engage_arms_at_most_the_cap_lowest_id_first():
     assert set(pending.over_cap) == {"r5", "r9"}, "the runners the cap withheld must be REPORTED"
 
 
-def test_the_cap_is_read_from_the_gates_own_variable_and_default(monkeypatch):
-    """One ruling, two readers — so the variable NAME and DEFAULT are pinned, not just the number.
-
-    A tool with its own copy of "3" agrees with the gate by coincidence and drifts silently the
-    first time either side is tuned.
-    """
-    monkeypatch.delenv(topo.ARM_CAP_ENV, raising=False)
-    assert topo.ARM_CAP_ENV == "CI_GATE_FALLBACK_ARM_MAX"
-    assert topo.fallback_arm_cap() == 3, "the gate's default is `${CI_GATE_FALLBACK_ARM_MAX:-3}`"
-    monkeypatch.setenv(topo.ARM_CAP_ENV, "1")
-    assert topo.fallback_arm_cap() == 1
-    assert topo.plan(_x64_pool(POOL_5), engage=True).armed == ["r1"], (
-        "the environment value must actually bound the arm — reading it and ignoring it is the bug"
-    )
+@pytest.mark.parametrize("value", [None, "all"])
+def test_unbounded_engage(monkeypatch, value):
+    if value is not None:
+        monkeypatch.setenv(topo.ARM_CAP_ENV, value)
+    pending = topo.plan(_x64_pool(POOL_5), engage=True)
+    assert pending.armed == ["r1", "r2", "r3", "r5", "r9"]
+    assert pending.arm_cap == "all"
+    assert not pending.over_cap
 
 
 @pytest.mark.skipif(
@@ -1390,7 +1373,9 @@ def test_the_cap_string_matches_the_gate_it_mirrors():
     assignment is exact enough to fail when either side renames the lever.
     """
     gate = (REPO_ROOT / "scripts" / "ci_runner_gate.sh").read_text()
-    assert 'FALLBACK_ARM_MAX="${CI_GATE_FALLBACK_ARM_MAX:-3}"' in gate, (
+    assert topo.ARM_CAP_ENV == "CI_GATE_FALLBACK_ARM_MAX"
+    assert topo.ARM_CAP_DEFAULT == "all"
+    assert 'FALLBACK_ARM_MAX="${CI_GATE_FALLBACK_ARM_MAX:-all}"' in gate, (
         "the gate no longer declares the cap this tool mirrors — re-read #9878 before changing "
         "either side"
     )
@@ -1435,13 +1420,14 @@ def test_every_gate_citation_is_a_symbol_that_exists():
     )
 
 
-def test_an_illegal_cap_is_a_refusal_not_an_unbounded_arm(monkeypatch):
+@pytest.mark.parametrize("value", ["abc", "-1", "", "all ", "²"])
+def test_an_illegal_cap_is_a_refusal_not_an_unbounded_arm(monkeypatch, value):
     """`ci_runner_gate.sh` refuses the pass on a non-numeric cap; so does this (`ARM_CAP_UNREADABLE`).
 
     The failure mode of guessing is silent and wide: a typo in the variable would arm 16 runners
     under a cap the operator believed was 3.
     """
-    monkeypatch.setenv(topo.ARM_CAP_ENV, "three")
+    monkeypatch.setenv(topo.ARM_CAP_ENV, value)
     assert topo.fallback_arm_cap() is None
     pending = topo.plan(_x64_pool(POOL_5), engage=True)
     assert pending.armed == [], "an unreadable cap arms NOTHING"
