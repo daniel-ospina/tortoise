@@ -584,6 +584,16 @@ def analyze_products(
             key=lambda k: (score(k), -keys.index(k)),
         )
         canonical_name = by_key[best_key]
+        # A store-bound rewrite (S3 stage-1 reuse of an earlier node) can hand
+        # us an older casing of the page's own title ("ink pro" for a page
+        # titled "Ink Pro"). Recover the title's surface spelling so the
+        # canonical product name does not depend on which backend ran the
+        # store lookup or which page populated the graph first (#18072).
+        if (title_tokens and meta[best_key]["core"]
+                and set(meta[best_key]["core"]) == title_tokens):
+            canonical_name = (
+                _surface_for_tokens(meta[best_key]["core"], title, brand)
+                or canonical_name)
         all_generic = all(meta[m]["generic_only"] for m in members)
 
         grounded = any(_find_mentions(all_text, by_key[m]) for m in members)
@@ -1003,7 +1013,13 @@ def normalize_document_payload(
         if name_key(target) in target_name_by_key
     }
     dropped_keys = {name_key(n) for n in analysis.dropped}
-    if not analysis.aliases and not analysis.dropped:
+    spelling_rewrite = any(
+        str(ent.get("name") or "").strip() != kept_keys.get(name_key(str(ent.get("name") or "")))
+        for ent in product_entities
+        if isinstance(ent, dict)
+        and name_key(str(ent.get("name") or "")) in kept_keys
+    )
+    if not analysis.aliases and not analysis.dropped and not spelling_rewrite:
         return payload, list(relations or ()), analysis
 
     represented_keys = {
