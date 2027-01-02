@@ -1204,7 +1204,7 @@ def _assignment_shape(value: ast.expr, aliases: _AliasMap) -> tuple[bool, bool]:
     if isinstance(value, ast.Name):
         return (value.id not in invalid), (value.id in tuple_aliases)
     if isinstance(value, ast.Attribute):
-        return (value.attr not in invalid), False
+        return (value.attr not in invalid), (value.attr in tuple_aliases)
     if isinstance(value, ast.Tuple):
         ok = True
         for elt in value.elts:
@@ -1878,6 +1878,17 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
     handlers, aliases = _handlers(
         "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
         "try:\n pass\nexcept (REFUSALS,):\n raise\n")
+    assert _refusal_arm_classes(handlers[0], aliases) == set()
+    # ... including through an ATTRIBUTE-spelled tuple alias (and a chain):
+    handlers, aliases = _handlers(
+        "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
+        "OUTER = mod.REFUSALS\n"
+        "try:\n pass\nexcept (OUTER,):\n raise\n")
+    assert _refusal_arm_classes(handlers[0], aliases) == set()
+    handlers, aliases = _handlers(
+        "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
+        "OUTER = mod.REFUSALS\nC = OUTER\n"
+        "try:\n pass\nexcept (C,):\n raise\n")
     assert _refusal_arm_classes(handlers[0], aliases) == set()
 
     # A rename cycle among SEEDED class names must TERMINATE (monotone fixed
