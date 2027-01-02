@@ -4306,7 +4306,7 @@ jobs:
     # Sibling `manifest-integrity` documents the same decision for the same reason:
     # this job owns a network install AND feeds the REQUIRED aggregate, so without a
     # bound a stalled PyPI would hold python-ci-gate red for hours on every PR.
-    timeout-minutes: 10
+    timeout-minutes: 20  # #17999: x64 runs hit 10 minutes during verification (ci-wall-clock.md §2).
     steps:
       - uses: actions/checkout@v4
         with:
@@ -4411,7 +4411,7 @@ jobs:
       # nothing). `import tortoise` comes from this job's own `pip install -e .`.
       #
       # Cost is measured, not estimated: 71 s on a dev box over the whole package
-      # (`time python3 tools/sdk_privatise.py --check`), inside this job's 10-minute bound.
+      # (`time python3 tools/sdk_privatise.py --check`), inside this job's 20-minute bound.
       # ⚠️ ACCEPTED RESIDUAL, the same one the two steps above name: this runs the
       # CHECKOUT'S OWN verifier, so a PR that deflates the verifier in the same commit
       # that leaves references un-swept grades itself. Pinning it to the base ref would

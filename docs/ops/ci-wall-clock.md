@@ -132,7 +132,7 @@ Samples: `python-ci.yml` 60 newest runs (54 with visible jobs, `pull_request`-do
 | `test-d14-hosted-api` | 22 | 4.71 | 7.23 | 8.03 | **70 (was 50)** |
 | `test-concurrency-falkor` | 18 | 2.02 | 2.71 | 2.95 | 15 |
 | `test-track-b` | 17 | 0.93 | 1.09 | 1.18 | **30 (was 10)** |
-| `surface-guard` | 24 | 1.07 | 1.26 | 1.35 | 10 |
+| `surface-guard` | 24 | 1.07 | 1.26 | 1.35 | **20 (was 10)** |
 | `ruff` (#15431 follow-up) | — | not yet measured | — | — | 10 |
 | `changes` | 27 | 0.38 | 0.58 | 1.25 | 5 |
 | `manifest-integrity` | 28 | 0.28 | 0.33 | 0.40 | 5 |
@@ -140,6 +140,23 @@ Samples: `python-ci.yml` 60 newest runs (54 with visible jobs, `pull_request`-do
 | `ci-introduced-failure` (#9984) | — | not yet measured | — | — | **25 (was 15)** |
 | **`packs-compile`** | 19 | 0.60 | 0.76 | 0.80 | **15 (was none)** |
 | **`python-ci-gate`** (REQUIRED) | 34 | 0.00 | 0.02 | 0.02 | **15 (was none)** |
+
+**Surface guard on self-hosted x64 (2027-01-01, #17999).** The October sample above
+predates the current load. GitHub cancelled three jobs at the former 10-minute limit.
+Times below run from job start to completion, including cancellation overhead.
+The 20-minute cap allows roughly twice the observed time for checkout and verification.
+
+| Run | Job elapsed | Archive | SDK sweep |
+| --- | --- | --- | --- |
+| [53089294112](https://github.com/daniel-ospina/tortoise/actions/runs/53089294112/job/164396848297) | 10m01s | 4m46s | 2m33s |
+| [53076539997](https://github.com/daniel-ospina/tortoise/actions/runs/53076539997/job/164356131965) | 10m07s | 4m20s | cancelled after 2m24s |
+| [53214577517](https://github.com/daniel-ospina/tortoise/actions/runs/53214577517/job/164790948594) | 10m16s | 4m12s | 2m10s |
+
+On a full-history Linux checkout (Python 3.12, 2027-01-02), the two archive commands
+took 196.784 s before and 103.731 s after reusing parsed trees by exact source text.
+Across 238 entries, `verify-anchors` reused 316 of 378 parses. Each block still goes
+through its own symbol, path and body checks. The unchanged SDK sweep took 108.516 s
+over 2,936 Python files. These local timings exclude checkout and setup.
 
 `ci-introduced-failure` is on the merge path (it is the one job `python-ci-gate`
 delegates a failed test arm to), so its cap is what bounds a stalled required check

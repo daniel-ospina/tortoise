@@ -135,7 +135,7 @@ import re
 import subprocess
 import tomllib
 import unicodedata
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -526,11 +526,18 @@ _EXPECTED_BLOCK_MEMO: dict[tuple, str | None] = {}
 _EXPECTED_BLOCK_MEMO_MAX = 4096
 
 
+@lru_cache(maxsize=2)
+def _anchor_tree(source: str) -> ast.Module:
+    # Adjacent blocks often alternate between the registry and server. Share only
+    # the read-only parse by exact contents, never the path-dependent extraction.
+    return ast.parse(source)
+
+
 def _expected_block_uncached(
     kind: str, symbol: str, source_path: str, source: str, node_key: str | None = None
 ) -> str | None:
     try:
-        tree = ast.parse(source)
+        tree = _anchor_tree(source)
     except SyntaxError:  # pragma: no cover - a blob that does not parse is reported elsewhere
         return None
     if kind == MODULE:
