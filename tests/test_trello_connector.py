@@ -510,6 +510,18 @@ def test_initial_and_incremental_sync_mirror_workitems_idempotently(sdk) -> None
         "MATCH (e:Event {eventId:'trello-card-card1'}) "
         "RETURN e.eventKind, e.endedAt IS NULL").result_set[0] == [
             "trello.card.restored", True]
+    # A cursor-less replay while the card is OPEN must not carry the stale
+    # archived kind/endedAt back onto the live Event.
+    cp.tables["connectors"][0]["sync_cursor"] = None
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    after_restore_replay = worker.run_one(T0)
+    assert after_restore_replay is not None
+    assert after_restore_replay.status == "done"
+    assert _node_counts(proj) == counts
+    assert list(proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind, e.endedAt IS NULL").result_set[0]) == [
+            "trello.card.restored", True]
 
     fake.cards = []
     assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
@@ -523,6 +535,12 @@ def test_initial_and_incremental_sync_mirror_workitems_idempotently(sdk) -> None
     assert proj.g.query(
         "MATCH (e:Event {eventId:'trello-card-card1'}) "
         "RETURN e.eventKind").result_set[0][0] == "trello.card.deleted"
+    # Deletion carries only opaque cursor fields: the Event keeps its title
+    # (object) and start instant instead of overwriting them with the id/blank.
+    assert list(proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.startedAt, e.object").result_set[0]) == [
+            "2026-01-02T10:00:00.000Z", "Write onboarding guide"]
     assert proj.g.query(
         "MATCH (s:Source {url:'https://trello.com/c/card1'}) "
         "RETURN count(*)").result_set[0][0] == 1
@@ -621,6 +639,99 @@ def test_comment_pagination_and_truncation_flag() -> None:
     assert truncated2 is True
 
 
+def test_cursorless_replay_reconciles_event_kind_with_current_state(sdk) -> None:
+    """A reconnect (cursor cleared) must not leave Event/Object contradicting
+    each other: edit→archive becomes archived, open-after-archive becomes
+    restored (endedAt cleared), and a repeated replay keeps the archive instant."""
+    fake = FakeTrello(cards=[_card()])
+    cp = _connector_cp()
+    now = {"t": T0}
+    adapter = TrelloConnector(
+        config={"api_key": "unused", "token": "unused"},
+        transport=fake, clock=lambda: now["t"])
+    worker = ConnectorSyncWorker(
+        cp, sdk_factory=lambda **_: sdk, worker_id="w-trello",
+        adapters={"trello": adapter}, clock=lambda: T0)
+    proj = sdk._get_proj()
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+
+    # Moves normally → kind moved.
+    fake.cards = [_card(list_id=LIST_DOING)]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) RETURN e.eventKind"
+    ).result_set[0][0] == "trello.card.moved"
+
+    # Archived while the cursor is lost: the replay must become archived, not
+    # stay mislabelled as moved/updated.
+    now["t"] = T0.replace(day=10)
+    fake.cards = [_card(list_id=LIST_DOING, closed=True)]
+    cp.tables["connectors"][0]["sync_cursor"] = None
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    row = list(proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind, e.endedAt").result_set[0])
+    assert row[0] == "trello.card.archived" and row[1]
+    archived_at = row[1]
+
+    # Repeat the cursor-less replay: the archive instant must not drift.
+    now["t"] = T0.replace(day=17)
+    cp.tables["connectors"][0]["sync_cursor"] = None
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    row = list(proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind, e.endedAt").result_set[0])
+    assert row == ["trello.card.archived", archived_at]
+
+    # Restored while cursor is lost: Event becomes restored/open, not archived.
+    now["t"] = T0.replace(day=24)
+    fake.cards = [_card(list_id=LIST_DOING, closed=False)]
+    cp.tables["connectors"][0]["sync_cursor"] = None
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    row = list(proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind, e.endedAt").result_set[0])
+    assert row == ["trello.card.restored", None]
+    assert list(proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloClosed"
+    ).result_set[0]) == [False]
+
+
+def test_first_observed_closed_card_replay_preserves_ended_at(sdk) -> None:
+    """A card first seen archived carries created + endedAt; a cursor-less
+    replay must keep the original endedAt instead of drifting to now."""
+    fake = FakeTrello(cards=[_card(closed=True)])
+    cp = _connector_cp()
+    now = {"t": T0}
+    adapter = TrelloConnector(
+        config={"api_key": "unused", "token": "unused"},
+        transport=fake, clock=lambda: now["t"])
+    worker = ConnectorSyncWorker(
+        cp, sdk_factory=lambda **_: sdk, worker_id="w-trello",
+        adapters={"trello": adapter}, clock=lambda: T0)
+    proj = sdk._get_proj()
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    first = list(proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind, e.endedAt").result_set[0])
+    assert first[0] == "trello.card.created" and first[1]
+
+    now["t"] = T0.replace(day=15)
+    cp.tables["connectors"][0]["sync_cursor"] = None
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    replay = list(proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind, e.endedAt").result_set[0])
+    assert replay == first
+
+
 def test_event_worker_and_manifest_register_trello(sdk) -> None:
     cp = _connector_cp()
     worker = build_connector_event_worker(
@@ -657,9 +768,10 @@ def test_poll_events_requires_tenant_credential_not_ambient_token() -> None:
     assert not any(p == "/members/me/boards" for p, _ in fake.calls)
 
 
-def test_server_owned_app_key_outranks_the_credential_copy() -> None:
+def test_server_owned_app_key_outranks_the_credential_copy(monkeypatch) -> None:
     """An already-connected tenant follows a rotated TRELLO_API_KEY: the app
     key frozen into the credential at connect time is only a fallback."""
+    monkeypatch.delenv("TRELLO_API_KEY", raising=False)
     fake = FakeTrello()
     conn = TrelloConnector(
         config={"api_key": "rotated-app-key"},

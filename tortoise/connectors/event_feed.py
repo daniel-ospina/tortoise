@@ -547,40 +547,102 @@ def _event_is_stale_pr(proj: Any, event: ConnectorEvent) -> bool:
 
 
 _TRELLO_CARD_CREATED = "trello.card.created"
+_TRELLO_CARD_UPDATED = "trello.card.updated"
+_TRELLO_CARD_MOVED = "trello.card.moved"
+_TRELLO_CARD_ARCHIVED = "trello.card.archived"
+_TRELLO_CARD_RESTORED = "trello.card.restored"
+_TRELLO_CARD_DELETED = "trello.card.deleted"
+_TRELLO_CARD_CLOSED_KINDS = frozenset({
+    _TRELLO_CARD_ARCHIVED, _TRELLO_CARD_DELETED,
+})
 
 
 def _carry_trello_event_kind(proj: Any,
                              event: ConnectorEvent) -> ConnectorEvent:
-    """Keep the live Event's kind when a Trello card replays as ``created``.
+    """Reconcile a cursor-less Trello replay with the live Event it re-offers.
 
     A card reuses ONE deterministic Event id (``trello-card-{cardId}``) across
-    its whole lifecycle, and a cursor reset (reconnect or credential rotation)
+    its whole lifecycle. A cursor reset (reconnect / credential rotation)
     leaves the next poll no predecessor to diff against, so every card is
-    re-offered as ``trello.card.created``. The Object payload is the card's
-    CURRENT state and must still fold, but relabelling the live Event would
-    regress its ``eventKind`` and rewrite ``endedAt`` to the replay time — the
-    same regression #402 guards for PRs, which a whole-event stale-replay drop
-    would fix at the cost of the Object update. So the incoming Event record
-    inherits the kind (and ``endedAt``) the node already carries.
+    re-offered as ``trello.card.created`` while the Object payload is the
+    card's CURRENT state. The Object must still fold, but blindly copying the
+    old Event kind would contradict the incoming state (an open card labelled
+    archived forever, or an archive mislabelled as an edit) and blindly
+    applying the replay would relabel the Event ``created`` and drift its
+    ``endedAt`` to the reconnect time.
+
+    So derive the Event kind from the live Event kind + the incoming
+    ``itemState.closed`` and keep the established ``endedAt`` whenever the
+    resulting kind is still closed. A ``deleted`` record carries only opaque
+    cursor fields, so it inherits the live Event's display ``object`` and
+    ``startedAt`` instead of overwriting them.
     """
     records: list[Mapping[str, Any]] | None = None
     for index, raw in enumerate(event.records):
         if not isinstance(raw, Mapping):
             continue
-        if str(raw.get("eventKind") or "") != _TRELLO_CARD_CREATED:
+        kind_in = str(raw.get("eventKind") or "")
+        if not kind_in.startswith("trello.card."):
             continue
         eid = str(raw.get("eventId") or raw.get("id") or "")
         existing = _event_node(proj, eid)
         if existing is None:
             continue
         existing_kind = str(existing.get("eventKind") or "")
-        if not existing_kind or existing_kind == _TRELLO_CARD_CREATED:
+        existing_ended = existing.get("endedAt")
+
+        if kind_in == _TRELLO_CARD_DELETED:
+            props = _node_props(proj, "Event", eid) or {}
+            patched = dict(raw)
+            changed = False
+            if props.get("object") and patched.get("object") != props["object"]:
+                patched["object"] = props["object"]
+                changed = True
+            if (not str(patched.get("startedAt") or "")
+                    and props.get("startedAt")):
+                patched["startedAt"] = props["startedAt"]
+                changed = True
+            if changed:
+                if records is None:
+                    records = [r for r in event.records]
+                records[index] = patched
             continue
+
+        if kind_in != _TRELLO_CARD_CREATED or not existing_kind:
+            continue
+        item_state = raw.get("itemState")
+        if isinstance(item_state, Mapping) and "closed" in item_state:
+            incoming_closed = bool(item_state.get("closed"))
+        else:
+            incoming_closed = bool(raw.get("endedAt"))
+        was_closed = existing_kind in _TRELLO_CARD_CLOSED_KINDS
+        existing_ended_set = (existing_ended is not None
+                              and str(existing_ended) != "")
+        if was_closed:
+            if incoming_closed:
+                new_kind, new_ended = existing_kind, (
+                    existing_ended or raw.get("endedAt"))
+            else:
+                new_kind, new_ended = _TRELLO_CARD_RESTORED, None
+        elif existing_kind == _TRELLO_CARD_CREATED and existing_ended_set:
+            # First-observed-closed card (created + endedAt): still closed keeps
+            # the original instant; now open is a restore.
+            if incoming_closed:
+                new_kind, new_ended = existing_kind, existing_ended
+            else:
+                new_kind, new_ended = _TRELLO_CARD_RESTORED, None
+        elif incoming_closed:
+            new_kind = _TRELLO_CARD_ARCHIVED
+            new_ended = raw.get("endedAt") or existing_ended
+        elif existing_ended_set:
+            new_kind, new_ended = _TRELLO_CARD_RESTORED, None
+        else:
+            new_kind, new_ended = existing_kind, existing_ended
         if records is None:
             records = [r for r in event.records]
         patched = dict(raw)
-        patched["eventKind"] = existing_kind
-        patched["endedAt"] = (existing.get("endedAt") or raw.get("endedAt"))
+        patched["eventKind"] = new_kind
+        patched["endedAt"] = new_ended
         records[index] = patched
     if records is None:
         return event

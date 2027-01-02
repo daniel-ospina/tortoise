@@ -955,6 +955,8 @@ class TrelloConnector:
                 "participants": [],
                 "observedAt": occurred_at,
             }
+            if state.get("createdAt"):
+                event["startedAt"] = state["createdAt"]
             return obj, event
         title = state["name"] or state["id"]
         obj: dict[str, Any] = {
@@ -1017,6 +1019,7 @@ class TrelloConnector:
             "digest": state["digest"],
             "boardId": state["boardId"],
             "listId": state["listId"],
+            "createdAt": state.get("createdAt") or "",
             "closed": bool(state["closed"]),
             "deleted": bool(state.get("deleted")),
             "updatedAt": state["updatedAt"],
@@ -1141,7 +1144,8 @@ class TrelloConnector:
             state = card_record_state(
                 {"id": card_id}, board={}, deleted=True,
                 deleted_prev=previous, now=now)
-            state["createdAt"] = _clean_text(previous.get("createdAt"))
+            state["createdAt"] = (_clean_text(previous.get("createdAt"))
+                                  or _board_id_timestamp(card_id))
             obj, ev = self._records_for_state(
                 state, kind="trello.card.deleted", occurred_at=now,
                 ended_at=now)
