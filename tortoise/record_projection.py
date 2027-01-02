@@ -9162,6 +9162,9 @@ _EVENT_CONNECTOR_SOURCE_KINDS: frozenset[str] = frozenset({
     "linear_card",
     "slack_message",
     "linear_cycle",
+    # #18082: Notion connector kinds.
+    "notion_page",
+    "notion_database_entry",
 })
 
 

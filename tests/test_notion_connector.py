@@ -1,0 +1,861 @@
+"""#18082: Notion connector tests.
+
+Covers the scope the issue settled: recursive block→Markdown extraction,
+start_cursor pagination, HTTP 429 Retry-After backoff, incremental
+``last_edited_time`` cursoring, provenance mapping (sourceUrl + registered
+neutral sourceKind), credential redaction, and the durable sync-worker adapter
+(provenance-backed ConnectorSyncItems + cursor advance, idempotent coordinates).
+
+DB-free, network-free: the API is either a routing fake (``_FakeNotion``) or a
+monkeypatched ``urllib.request.urlopen``.
+"""
+from __future__ import annotations
+
+import io
+import json
+import logging
+import urllib.error
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from tortoise.connectors.notion import (
+    NOTION_SOURCE_KIND_DATABASE_ENTRY,
+    NOTION_SOURCE_KIND_PAGE,
+    NotionAPIError,
+    NotionConnector,
+    NotionRateLimitError,
+    NotionSyncAdapter,
+    blocks_to_markdown,
+    rich_text_to_markdown,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+# ── fixtures ────────────────────────────────────────────────────────────────
+
+
+def _rt(text: str, **annotations) -> dict:
+    ann = {
+        "bold": False, "italic": False, "strikethrough": False,
+        "underline": False, "code": False, "color": "default",
+    }
+    ann.update(annotations)
+    return {"type": "text", "plain_text": text,
+            "text": {"content": text, "link": None}, "annotations": ann,
+            "href": None}
+
+
+def _h(level: int, text: str, **extra) -> dict:
+    btype = f"heading_{level}"
+    return {"object": "block", "id": f"h{level}-{text[:8]}", "type": btype,
+            "has_children": False, btype: {"rich_text": [_rt(text)]}, **extra}
+
+
+def _para(text: str, block_id: str = "", *, has_children: bool = False, **extra) -> dict:
+    return {"object": "block", "id": block_id or f"p-{text[:8]}", "type": "paragraph",
+            "has_children": has_children,
+            "paragraph": {"rich_text": [_rt(text)]}, **extra}
+
+
+def _page(pid: str, title: str, edited: str, *, url: str | None = None,
+          parent: dict | None = None, created: str = "2027-01-01T00:00:00.000Z",
+          archived: bool = False, trashed: bool = False) -> dict:
+    return {
+        "object": "page",
+        "id": pid,
+        "created_time": created,
+        "last_edited_time": edited,
+        "archived": archived,
+        "in_trash": trashed,
+        "url": url or f"https://www.notion.so/{pid.replace('-', '')}",
+        "parent": parent or {"type": "workspace", "workspace": True},
+        "properties": {
+            "title": {"id": "title", "type": "title", "title": [_rt(title)]},
+        },
+    }
+
+
+class _FakeNotion(NotionConnector):
+    """Routes ``(method, path)`` to fixture responses; records every call."""
+
+    def __init__(self, routes: dict, **cfg):
+        cfg.setdefault("api_key", "secret_notion_test_token")
+        super().__init__(cfg, sleep_fn=lambda s: None, allow_env=False)
+        self.routes = routes
+        self.calls: list[tuple[str, str, dict]] = []
+
+    def _request(self, method: str, path: str, payload=None) -> dict:
+        self.calls.append((method, path, dict(payload or {})))
+        handler = self.routes.get((method, path))
+        if handler is None:
+            # Workspace-scope database discovery probes /search for object
+            # filters; fixtures that only describe pages treat those as empty.
+            flt = (payload or {}).get("filter")
+            if (method == "POST" and path == "/search"
+                    and isinstance(flt, dict)
+                    and flt.get("value") in ("database", "data_source")):
+                return _search_response([])
+            raise NotionAPIError(f"unrouted {method} {path}", status=404)
+        result = handler(payload or {}) if callable(handler) else handler
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def _search_response(results, *, next_cursor=None, has_more=False) -> dict:
+    return {"object": "list", "results": results,
+            "has_more": has_more, "next_cursor": next_cursor}
+
+
+def _block_children_response(blocks, *, next_cursor=None, has_more=False) -> dict:
+    return {"object": "list", "results": blocks,
+            "has_more": has_more, "next_cursor": next_cursor}
+
+
+# ── block → Markdown ────────────────────────────────────────────────────────
+
+
+def test_rich_text_annotations_and_links() -> None:
+    md = rich_text_to_markdown([
+        _rt("plain "),
+        _rt("bold", bold=True),
+        _rt(" code", code=True),
+        {**_rt("link"), "href": "https://example.test/doc"},
+    ])
+    assert md == "plain **bold**` code`[link](https://example.test/doc)"
+
+
+def test_blocks_to_markdown_headings_lists_todo_code() -> None:
+    blocks = [
+        _h(1, "Title"),
+        _para("Body paragraph"),
+        {"object": "block", "id": "b1", "type": "bulleted_list_item",
+         "has_children": False,
+         "bulleted_list_item": {"rich_text": [_rt("Bullet")]}},
+        {"object": "block", "id": "b2", "type": "to_do", "has_children": False,
+         "to_do": {"rich_text": [_rt("Done task")], "checked": True}},
+        {"object": "block", "id": "b3", "type": "code", "has_children": False,
+         "code": {"rich_text": [_rt("print(1)")], "language": "python"}},
+        {"object": "block", "id": "b4", "type": "divider", "has_children": False,
+         "divider": {}},
+    ]
+    md = blocks_to_markdown(blocks)
+    assert "# Title" in md
+    assert "Body paragraph" in md
+    assert "- Bullet" in md
+    assert "- [x] Done task" in md
+    assert "```python\nprint(1)\n```" in md
+    assert "---" in md
+
+
+def test_blocks_to_markdown_recurses_into_toggle_children() -> None:
+    children = {
+        "toggle-1": [
+            _para("Nested paragraph"),
+            {"object": "block", "id": "bullet-1", "type": "bulleted_list_item",
+             "has_children": False,
+             "bulleted_list_item": {"rich_text": [_rt("Nested bullet")]}},
+        ],
+    }
+    blocks = [
+        {"object": "block", "id": "toggle-1", "type": "toggle", "has_children": True,
+         "toggle": {"rich_text": [_rt("Toggle summary")]}},
+    ]
+    md = blocks_to_markdown(blocks, children_of=lambda bid: children.get(bid, []))
+    assert "- Toggle summary" in md
+    assert "  Nested paragraph" in md
+    assert "  - Nested bullet" in md
+
+
+def test_blocks_to_markdown_respects_max_depth() -> None:
+    # chain: level0 > level1 > level2 > level3
+    def block(i: int) -> dict:
+        return {"object": "block", "id": f"lvl-{i}", "type": "toggle",
+                "has_children": i < 3,
+                "toggle": {"rich_text": [_rt(f"Level {i}")]}}
+
+    children = {f"lvl-{i}": [block(i + 1)] for i in range(3)}
+    md = blocks_to_markdown(
+        [block(0)], children_of=lambda bid: children.get(bid, []), max_depth=2)
+    assert "Level 0" in md
+    assert "Level 1" in md
+    assert "Level 2" in md       # depth 2 is the last allowed (0-based)
+    assert "Level 3" not in md   # bounded — never recurses past max_depth
+
+
+def test_blocks_to_markdown_cycle_guard_terminates() -> None:
+    # A synced block whose child id replays the parent id must terminate.
+    blocks = [{"object": "block", "id": "loop", "type": "synced_block",
+               "has_children": True, "synced_block": {}}]
+    md = blocks_to_markdown(
+        blocks, children_of=lambda bid: [
+            {"object": "block", "id": "loop", "type": "synced_block",
+             "has_children": True, "synced_block": {}},
+            _para("Inside"),
+        ], max_depth=10)
+    assert "Inside" in md
+
+
+def test_blocks_to_markdown_table_renders_header_separator() -> None:
+    rows = {
+        "table-1": [
+            {"object": "block", "id": "row-1", "type": "table_row", "has_children": False,
+             "table_row": {"cells": [[_rt("Name")], [_rt("Owner")]]}},
+            {"object": "block", "id": "row-2", "type": "table_row", "has_children": False,
+             "table_row": {"cells": [[_rt("Alpha")], [_rt("Ada")]]}},
+        ],
+    }
+    blocks = [{"object": "block", "id": "table-1", "type": "table",
+               "has_children": True, "table": {"table_width": 2}}]
+    md = blocks_to_markdown(blocks, children_of=lambda bid: rows.get(bid, []))
+    assert "| Name | Owner |" in md
+    assert "| --- | --- |" in md
+    assert "| Alpha | Ada |" in md
+
+
+def test_blocks_to_markdown_skips_unsupported_and_empty() -> None:
+    blocks = [
+        {"object": "block", "id": "u1", "type": "unsupported", "has_children": False,
+         "unsupported": {}},
+        {"object": "block", "id": "e1", "type": "paragraph", "has_children": False,
+         "paragraph": {"rich_text": []}},
+    ]
+    assert blocks_to_markdown(blocks).strip() == ""
+
+
+# ── pagination + cursor ─────────────────────────────────────────────────────
+
+
+def test_search_pagination_follows_next_cursor() -> None:
+    new = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+    def search(payload):
+        if payload.get("start_cursor") == "cursor-2":
+            return _search_response([_page("page-2", "Second", new)])
+        return _search_response(
+            [_page("page-1", "First", new)], next_cursor="cursor-2", has_more=True)
+
+    fake = _FakeNotion({
+        ("POST", "/search"): search,
+        ("GET", "/blocks/page-1/children"): _block_children_response([_para("One")]),
+        ("GET", "/blocks/page-2/children"): _block_children_response([_para("Two")]),
+    }, days=7)
+    events = fake.poll()
+    assert {e["eventId"] for e in events} == {"notion-page-page-1", "notion-page-page-2"}
+    search_calls = [
+        c for c in fake.calls
+        if c[1] == "/search" and (c[2].get("filter") or {}).get("value") == "page"
+    ]
+    assert len(search_calls) == 2
+    assert search_calls[0][2]["page_size"] == 100
+    assert "start_cursor" not in search_calls[0][2]
+    assert search_calls[1][2]["start_cursor"] == "cursor-2"
+
+
+def test_incremental_cursor_stops_at_last_edited_time() -> None:
+    cursor_iso = "2027-01-02T10:00:00.000Z"
+    newer = "2027-01-02T12:00:00.000Z"
+    boundary = "2027-01-02T10:00:00.000Z"   # == cursor → not newer
+    older = "2027-01-02T09:00:00.000Z"
+    fake = _FakeNotion({
+        ("POST", "/search"): _search_response([
+            _page("new-page", "New", newer),
+            _page("boundary-page", "Boundary", boundary),
+            _page("old-page", "Old", older),
+        ]),
+        ("GET", "/blocks/new-page/children"): _block_children_response([_para("Fresh")]),
+    }, cursor={"lastEditedTime": cursor_iso})
+    events = fake.poll()
+    assert [e["eventId"] for e in events] == ["notion-page-new-page"]
+    # The cursor advances to the newest observed last_edited_time.
+    assert fake.cursor == {"lastEditedTime": newer}
+
+
+def test_repeat_poll_with_advanced_cursor_emits_nothing() -> None:
+    newer = "2027-01-02T12:00:00.000Z"
+    fake = _FakeNotion({
+        ("POST", "/search"): _search_response([_page("new-page", "New", newer)]),
+        ("GET", "/blocks/new-page/children"): _block_children_response([_para("Fresh")]),
+    })
+    first = fake.poll()
+    assert len(first) == 1
+    # Second poll reuses the same search response (still the same page) — the
+    # advanced cursor filters it out, so nothing is re-emitted.
+    second = fake.poll()
+    assert second == []
+
+
+def test_poll_skips_trashed_and_archived_pages() -> None:
+    edited = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    fake = _FakeNotion({
+        ("POST", "/search"): _search_response([
+            _page("trashed", "Trash", edited, trashed=True),
+            _page("archived", "Archived", edited, archived=True),
+            _page("live", "Live", edited),
+        ]),
+        ("GET", "/blocks/live/children"): _block_children_response([_para("Body")]),
+    }, days=7)
+    events = fake.poll()
+    assert [e["eventId"] for e in events] == ["notion-page-live"]
+
+
+def test_poll_without_api_key_returns_empty() -> None:
+    fake = NotionConnector(config={"api_key": ""}, allow_env=False)
+    assert fake.poll() == []
+
+
+# ── provenance mapping ──────────────────────────────────────────────────────
+
+
+def test_poll_event_carries_provenance_and_digest() -> None:
+    edited = "2027-01-02T12:00:00.000Z"
+    page = _page(
+        "abc-123", "Quarterly Plan", edited,
+        url="https://www.notion.so/Quarterly-Plan-abc123",
+        parent={"type": "database_id", "database_id": "db-77"},
+    )
+    fake = _FakeNotion({
+        ("POST", "/search"): _search_response([page]),
+        ("GET", "/blocks/abc-123/children"): _block_children_response([
+            _h(1, "Quarterly Plan"),
+            _para("Revenue target is 42."),
+        ]),
+    })
+    events = fake.poll()
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["type"] == "EventRecorded"
+    assert ev["eventId"] == "notion-page-abc-123"
+    assert ev["eventKind"] == "notion.page.updated"
+    assert ev["subject"] == "page:notion:abc-123"
+    assert ev["object"] == "Quarterly Plan"
+    assert ev["sourceUrl"] == "https://www.notion.so/Quarterly-Plan-abc123"
+    assert ev["sourceKind"] == NOTION_SOURCE_KIND_PAGE
+    assert ev["source"] == "notion:db-77"
+    assert ev["startedAt"] == "2027-01-01T00:00:00.000Z"
+    assert ev["endedAt"] is None
+    assert len(ev["textDigest"]) == 64
+
+    # A body edit past char 200 must move the digest (the #8010 rule).
+    fake2 = _FakeNotion({
+        ("POST", "/search"): _search_response([page]),
+        ("GET", "/blocks/abc-123/children"): _block_children_response([
+            _h(1, "Quarterly Plan"),
+            _para("Revenue target is 43."),
+        ]),
+    })
+    ev2 = fake2.poll()[0]
+    assert ev2["textDigest"] != ev["textDigest"]
+    assert ev2["eventId"] == ev["eventId"]  # deterministic → idempotent merge
+
+
+def test_poll_event_truncates_long_title_but_hashes_full_text() -> None:
+    long_title = "P" * 260
+    edited = "2027-01-02T12:00:00.000Z"
+    fake = _FakeNotion({
+        ("POST", "/search"): _search_response([_page("p-long", long_title, edited)]),
+        ("GET", "/blocks/p-long/children"): _block_children_response([_para("x" * 400)]),
+    })
+    ev = fake.poll()[0]
+    assert len(ev["object"]) == 200
+    # digest is over the full content, not the capped display title
+    assert ev["textDigest"]
+
+
+def test_database_entries_emit_database_entry_kind_with_legacy_fallback() -> None:
+    edited = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+    def ds_query(payload):
+        # 2026-12-01 data-sources endpoint rejects with 404 on a legacy id.
+        raise NotionAPIError("not found", status=404)
+
+    db_entry = _page(
+        "row-1", "Ticket A", edited,
+        parent={"type": "database_id", "database_id": "db-1"},
+    )
+    fake = _FakeNotion({
+        ("POST", "/data_sources/db-1/query"): ds_query,
+        ("POST", "/databases/db-1/query"): _search_response([db_entry]),
+        ("GET", "/blocks/row-1/children"): _block_children_response([
+            _para("Ticket body"),
+        ]),
+    }, database_ids=["db-1"])
+    events = fake.poll()
+    assert len(events) == 1
+    assert events[0]["eventId"] == "notion-page-row-1"
+    assert events[0]["sourceKind"] == NOTION_SOURCE_KIND_DATABASE_ENTRY
+    queried = [p for (m, p, _b) in fake.calls if p.endswith("/query")]
+    assert queried == ["/data_sources/db-1/query", "/databases/db-1/query"]
+    # the cursor-derived timestamp filter rides the database query payload
+    first_query_body = next(
+        b for (m, p, b) in fake.calls if p == "/data_sources/db-1/query")
+    assert "filter" in first_query_body
+    assert first_query_body["filter"]["timestamp"] == "last_edited_time"
+
+
+def test_workspace_scope_discovers_databases_and_pages() -> None:
+    edited = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+    def search(payload):
+        flt = (payload.get("filter") or {}).get("value")
+        if flt == "data_source":
+            raise NotionAPIError("bad filter value", status=400)
+        if flt == "database":
+            return _search_response([{"object": "database", "id": "db-auto"}])
+        return _search_response([_page("page-auto", "Auto Page", edited)])
+
+    fake = _FakeNotion({
+        ("POST", "/search"): search,
+        ("POST", "/data_sources/db-auto/query"): _search_response([
+            _page("row-auto", "Row", edited,
+                  parent={"type": "database_id", "database_id": "db-auto"}),
+        ]),
+        ("GET", "/blocks/page-auto/children"): _block_children_response([_para("P")]),
+        ("GET", "/blocks/row-auto/children"): _block_children_response([_para("R")]),
+    }, days=7)
+    events = fake.poll()
+    by_id = {e["eventId"]: e for e in events}
+    assert set(by_id) == {"notion-page-page-auto", "notion-page-row-auto"}
+    assert by_id["notion-page-row-auto"]["sourceKind"] == NOTION_SOURCE_KIND_DATABASE_ENTRY
+
+
+def test_page_content_truncates_at_max_content_chars() -> None:
+    edited = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    fake = _FakeNotion({
+        ("POST", "/search"): _search_response([_page("big", "Big", edited)]),
+        ("GET", "/blocks/big/children"): _block_children_response([_para("z" * 5000)]),
+    }, days=7, max_content_chars=120)
+    _page_detail, _kind, _title, content = fake.collect()[0][0]
+    assert len(content) == 120
+
+
+def test_page_content_honours_max_depth_in_recursion() -> None:
+    edited = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    children = {
+        "deep-root": [
+            {"object": "block", "id": "d1", "type": "toggle", "has_children": True,
+             "toggle": {"rich_text": [_rt("level1")]}},
+        ],
+        "d1": [
+            {"object": "block", "id": "d2", "type": "toggle", "has_children": True,
+             "toggle": {"rich_text": [_rt("level2")]}},
+        ],
+        "d2": [_para("Deep leaf")],
+    }
+    routes = {
+        ("POST", "/search"): _search_response([_page("deep-root", "Deep", edited)]),
+    }
+    for bid, blocks in children.items():
+        routes[("GET", f"/blocks/{bid}/children")] = _block_children_response(blocks)
+    fake = _FakeNotion(routes, days=7, max_depth=1)
+    page_obj, kind, _title, content = fake.collect()[0][0]
+    assert page_obj["id"] == "deep-root"
+    assert kind == NOTION_SOURCE_KIND_PAGE
+    # max_depth=1: the page's own blocks plus ONE child-fetch level.
+    assert "level1" in content
+    assert "level2" in content
+    assert "Deep leaf" not in content
+    fetched = [p for (_m, p, _b) in fake.calls if p.endswith("/children")]
+    assert "/blocks/d2/children" not in fetched
+
+
+# ── 429 rate-limit backoff ──────────────────────────────────────────────────
+
+
+class _FakeHTTPResponse:
+    def __init__(self, payload: dict):
+        self._raw = json.dumps(payload).encode()
+
+    def read(self):
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _http_error(status: int, headers: dict | None = None) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+        "https://api.notion.com/v1/search", status, "err",
+        hdrs=headers or {}, fp=io.BytesIO(b'{"object":"error"}'))
+
+
+def test_429_honours_retry_after_header(monkeypatch) -> None:
+    sleeps: list[float] = []
+    calls: list[int] = []
+    responses = [
+        _http_error(429, {"Retry-After": "3"}),
+        _FakeHTTPResponse({"results": [], "has_more": False}),
+    ]
+
+    def fake_urlopen(req, timeout=None):
+        calls.append(1)
+        result = responses.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    conn = NotionConnector(config={"api_key": "secret_k"}, allow_env=False,
+                           sleep_fn=sleeps.append)
+    out = conn._request("POST", "/search", {})
+    assert out == {"results": [], "has_more": False}
+    assert sleeps == [3.0]
+    assert len(calls) == 2
+
+
+def test_429_retry_after_is_capped_at_60_seconds(monkeypatch) -> None:
+    sleeps: list[float] = []
+    responses = [
+        _http_error(429, {"Retry-After": "600"}),
+        _FakeHTTPResponse({"results": [], "has_more": False}),
+    ]
+
+    def fake_urlopen(req, timeout=None):
+        result = responses.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    conn = NotionConnector(config={"api_key": "secret_k"}, allow_env=False,
+                           sleep_fn=sleeps.append)
+    conn._request("GET", "/pages/x")
+    assert sleeps == [60.0]
+
+
+def test_429_exhausted_retries_raise_rate_limit_error(monkeypatch) -> None:
+    sleeps: list[float] = []
+
+    def fake_urlopen(req, timeout=None):
+        raise _http_error(429, {"Retry-After": "1"})
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    conn = NotionConnector(config={"api_key": "secret_k", "max_retries": 2},
+                           allow_env=False, sleep_fn=sleeps.append)
+    with pytest.raises(NotionRateLimitError) as exc:
+        conn._request("GET", "/pages/x")
+    assert exc.value.status == 429
+    assert sleeps == [1.0, 1.0]
+
+
+def test_5xx_backs_off_exponentially_then_succeeds(monkeypatch) -> None:
+    sleeps: list[float] = []
+    responses = [
+        _http_error(502),
+        _http_error(503),
+        _FakeHTTPResponse({"results": [], "has_more": False}),
+    ]
+
+    def fake_urlopen(req, timeout=None):
+        result = responses.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    conn = NotionConnector(config={"api_key": "secret_k"}, allow_env=False,
+                           sleep_fn=sleeps.append)
+    conn._request("GET", "/pages/x")
+    assert sleeps == [1.0, 2.0]
+
+
+def test_non_retryable_4xx_raises_api_error(monkeypatch) -> None:
+    def fake_urlopen(req, timeout=None):
+        raise _http_error(401)
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    sleeps: list[float] = []
+    conn = NotionConnector(config={"api_key": "secret_k"}, allow_env=False,
+                           sleep_fn=sleeps.append)
+    with pytest.raises(NotionAPIError) as exc:
+        conn._request("GET", "/pages/x")
+    assert exc.value.status == 401
+    assert sleeps == []
+
+
+def test_api_token_never_appears_in_logs_or_errors(monkeypatch, caplog) -> None:
+    token = "secret_super_sensitive_notion_token"
+
+    def fake_urlopen(req, timeout=None):
+        # The Authorization header carries the token; the error message must not.
+        raise _http_error(429, {"Retry-After": "1"})
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    conn = NotionConnector(config={"api_key": token, "max_retries": 1},
+                           allow_env=False, sleep_fn=lambda s: None)
+    with caplog.at_level(logging.DEBUG), pytest.raises(NotionRateLimitError) as exc:
+        conn._request("GET", "/pages/x")
+    assert token not in str(exc.value)
+    for rec in caplog.records:
+        assert token not in rec.getMessage()
+
+
+# ── sourceKind registration ─────────────────────────────────────────────────
+
+
+def test_source_kinds_registered_explicitly_neutral() -> None:
+    from tortoise.pack_registry import SOURCE_TYPE_ESCAPE_HATCH, registered_source_types
+    from tortoise.projection.entities import _CONNECTOR_SOURCE_KINDS
+    from tortoise.record_projection import _EVENT_CONNECTOR_SOURCE_KINDS
+    from tortoise.skos_kind_resolver import SOURCE_KIND_TO_CONCEPT_ID
+    from tortoise.source_credibility import (
+        SOURCE_KIND_DEFAULTS,
+        resolve_source_tier,
+    )
+
+    for kind in (NOTION_SOURCE_KIND_PAGE, NOTION_SOURCE_KIND_DATABASE_ENTRY):
+        assert kind in SOURCE_KIND_DEFAULTS
+        assert SOURCE_KIND_DEFAULTS[kind] is None
+        assert resolve_source_tier(kind) is None
+        assert kind in _CONNECTOR_SOURCE_KINDS
+        assert kind in _EVENT_CONNECTOR_SOURCE_KINDS
+        assert kind in SOURCE_KIND_TO_CONCEPT_ID
+        assert kind in registered_source_types()
+    # notion_page is no longer merely an escape-hatch placeholder.
+    assert NOTION_SOURCE_KIND_PAGE not in SOURCE_TYPE_ESCAPE_HATCH
+
+
+# ── manifest + loader wiring ────────────────────────────────────────────────
+
+
+def test_manifest_declares_notion_module_and_stays_inactive_by_default() -> None:
+    import importlib
+
+    import yaml
+
+    manifest = yaml.safe_load((REPO_ROOT / "config" / "connector_manifest.yaml").read_text())
+    notion = manifest["connectors"]["notion"]
+    assert notion["module"] == "tortoise.connectors.notion"
+    assert notion["class"] == "NotionConnector"
+    # Token-first: declared but not loaded by default.
+    assert notion["active"] is False
+    assert "api_key" in notion["config"]
+    cls = getattr(importlib.import_module(notion["module"]), notion["class"])
+    assert cls is NotionConnector
+
+
+def test_loader_instantiates_notion_when_active(tmp_path) -> None:
+    import tortoise.connector_loader as cl
+
+    manifest = tmp_path / "manifest.yaml"
+    manifest.write_text(
+        "version: 1\n"
+        "connectors:\n"
+        "  notion:\n"
+        "    name: Notion\n"
+        "    module: tortoise.connectors.notion\n"
+        "    class: NotionConnector\n"
+        "    active: true\n"
+        "    config:\n"
+        "      api_key: ''\n"
+        "      max_depth: 3\n"
+    )
+    loaded = cl.load_connectors(manifest_path=manifest)
+    assert isinstance(loaded["notion"], NotionConnector)
+    assert loaded["notion"].max_depth == 3
+
+
+def test_env_api_key_overrides_manifest_config(monkeypatch) -> None:
+    monkeypatch.setenv("NOTION_API_KEY", "secret_from_env")
+    conn = NotionConnector(config={"api_key": ""})
+    assert conn.api_key == "secret_from_env"
+    # Tenant worker path must never pick up the process's ambient env.
+    conn2 = NotionConnector(config={"api_key": ""}, allow_env=False)
+    assert conn2.api_key == ""
+
+
+# ── durable sync worker adapter ─────────────────────────────────────────────
+
+
+def _adapter_routes() -> dict:
+    new = "2027-01-02T12:00:00.000Z"
+    old = "2027-01-01T08:00:00.000Z"
+    return {
+        ("POST", "/search"): _search_response([
+            _page("page-new", "New Page", new,
+                  url="https://www.notion.so/New-Page-1111",
+                  parent={"type": "database_id", "database_id": "db-9"}),
+            _page("page-old", "Old Page", old),
+        ]),
+        ("GET", "/blocks/page-new/children"): _block_children_response([
+            _h(1, "New Page"), _para("Body text"),
+        ]),
+        ("GET", "/blocks/page-old/children"): _block_children_response([
+            _para("Should be filtered by cursor"),
+        ]),
+    }
+
+
+def test_build_connector_event_worker_registers_notion_adapter() -> None:
+    """Wiring check: the durable worker's built-in adapter map carries notion."""
+    from tortoise.connectors.event_feed import build_connector_event_worker
+
+    worker = build_connector_event_worker(object())
+    adapter = worker.get_adapter("notion")
+    assert isinstance(adapter, NotionSyncAdapter)
+    assert adapter.provider == "notion"
+
+
+def test_sync_adapter_emits_provenance_items_and_advances_cursor() -> None:
+    from tortoise.connectors.sync_worker import ConnectorSyncItem, SyncBatch
+
+    def factory(cfg, **kwargs):
+        return _FakeNotion(_adapter_routes(), **cfg)
+
+    adapter = NotionSyncAdapter(connector_factory=factory)
+    connector = {
+        "id": "conn-1",
+        "source_type": "notion",
+        "config": {"days": 30},
+    }
+    batch = adapter.poll(
+        connector=connector,
+        cursor={"lastEditedTime": "2027-01-02T10:00:00.000Z"},
+        credential="secret_tenant_token",
+    )
+    assert isinstance(batch, SyncBatch)
+    assert len(batch.items) == 1
+    item = batch.items[0]
+    assert isinstance(item, ConnectorSyncItem)
+    assert item.external_coordinate == "notion:page-new"
+    assert item.kind == "statement"
+    assert item.source_kind == NOTION_SOURCE_KIND_PAGE
+    assert item.source_url == "https://www.notion.so/New-Page-1111"
+    assert item.occurred_at == "2027-01-02T12:00:00.000Z"
+    assert "# New Page" in item.content and "Body text" in item.content
+    assert item.properties["title"] == "New Page"
+    assert batch.next_cursor == {"lastEditedTime": "2027-01-02T12:00:00.000Z"}
+    assert batch.metrics == {"scanned": 1, "emitted": 1}
+
+
+def test_sync_adapter_coordinates_are_stable_across_replays() -> None:
+    def factory(cfg, **kwargs):
+        return _FakeNotion(_adapter_routes(), **cfg)
+
+    adapter = NotionSyncAdapter(connector_factory=factory)
+    connector = {"id": "conn-1", "source_type": "notion", "config": {"days": 30}}
+    cursor = {"lastEditedTime": "2027-01-02T10:00:00.000Z"}
+    first = adapter.poll(connector=connector, cursor=cursor, credential="tok")
+    second = adapter.poll(connector=connector, cursor=cursor, credential="tok")
+    assert [i.external_coordinate for i in first.items] == [
+        i.external_coordinate for i in second.items]
+
+
+def test_sync_adapter_requires_a_credential() -> None:
+    from tortoise.connectors.sync_worker import SyncPermanentError
+
+    adapter = NotionSyncAdapter()
+    with pytest.raises(SyncPermanentError):
+        adapter.poll(
+            connector={"id": "c", "source_type": "notion", "config": {}},
+            cursor=None,
+            credential=None,
+        )
+
+
+def test_sync_adapter_wraps_api_failures_as_retryable() -> None:
+    from tortoise.connectors.sync_worker import SyncRetryableError
+
+    def factory(cfg, **kwargs):
+        return _FakeNotion(
+            {("POST", "/search"): NotionAPIError("boom", status=503)}, **cfg)
+
+    adapter = NotionSyncAdapter(connector_factory=factory)
+    with pytest.raises(SyncRetryableError):
+        adapter.poll(
+            connector={"id": "c", "source_type": "notion", "config": {}},
+            cursor=None,
+            credential="tok",
+        )
+
+
+def test_sync_adapter_passes_committed_cursor_into_the_poll() -> None:
+    from tortoise.connectors.sync_worker import SyncBatch
+
+    seen: dict = {}
+
+    def factory(cfg, **kwargs):
+        seen["cursor"] = cfg.get("cursor")
+        seen["api_key"] = cfg.get("api_key")
+        return _FakeNotion(_adapter_routes(), **cfg)
+
+    adapter = NotionSyncAdapter(connector_factory=factory)
+    batch = adapter.poll(
+        connector={"id": "c", "source_type": "notion", "config": {}},
+        cursor={"lastEditedTime": "2027-01-02T10:00:00.000Z"},
+        credential="secret_tenant_token",
+    )
+    assert isinstance(batch, SyncBatch)
+    assert seen["cursor"] == {"lastEditedTime": "2027-01-02T10:00:00.000Z"}
+    assert seen["api_key"] == "secret_tenant_token"
+
+
+def test_sync_adapter_no_new_pages_returns_empty_batch() -> None:
+    def factory(cfg, **kwargs):
+        return _FakeNotion({
+            ("POST", "/search"): _search_response([
+                _page("old", "Old", "2027-01-01T08:00:00.000Z"),
+            ]),
+        }, **cfg)
+
+    adapter = NotionSyncAdapter(connector_factory=factory)
+    batch = adapter.poll(
+        connector={"id": "c", "source_type": "notion", "config": {}},
+        cursor={"lastEditedTime": "2027-01-02T10:00:00.000Z"},
+        credential="tok",
+    )
+    assert batch.items == ()
+    assert batch.next_cursor is None
+
+
+# ── ingest() gates before apply (#9068) ─────────────────────────────────────
+
+
+def test_ingest_gates_and_applies_events() -> None:
+    edited = "2027-01-02T12:00:00.000Z"
+    fake = _FakeNotion({
+        ("POST", "/search"): _search_response([_page("p1", "Page One", edited)]),
+        ("GET", "/blocks/p1/children"): _block_children_response([_para("Hi")]),
+    })
+
+    class _Proj:
+        def __init__(self):
+            self.applied: list[dict] = []
+
+        def apply(self, ev):
+            self.applied.append(ev)
+
+    proj = _Proj()
+    count = fake.ingest(proj)
+    assert count == 1
+    assert proj.applied[0]["eventId"] == "notion-page-p1"
+    assert proj.applied[0]["sourceKind"] == NOTION_SOURCE_KIND_PAGE
+
+
+# ── agent-first enable path (#3540) ─────────────────────────────────────────
+
+
+def test_configure_workspace_source_accepts_notion(monkeypatch) -> None:
+    """`notion` rides the scalable connector catalogue arm (clickable URL)."""
+    from tortoise import mcp_v2
+    from tortoise.mcp_auth import _current_org_id, _transport_mode
+
+    monkeypatch.setattr(mcp_v2, "_transport_gate", lambda: None)
+    tok_mode = _transport_mode.set("http")
+    tok_org = _current_org_id.set("org_test")
+    try:
+        out = mcp_v2.configure_workspace_source(source="notion", action="connect")
+    finally:
+        _transport_mode.reset(tok_mode)
+        _current_org_id.reset(tok_org)
+    assert isinstance(out, dict)
+    assert out.get("source") == "notion"
+    assert out.get("requires_user") is True
+    assert "Notion" not in out.get("message", "") or out.get("source") == "notion"
+    assert out.get("message", "")

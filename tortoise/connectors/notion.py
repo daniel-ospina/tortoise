@@ -1,0 +1,891 @@
+"""#18082: Notion connector — pages, blocks, and database items → Tortoise.
+
+Polls the Notion API (``/v1/search``, ``/v1/pages``, ``/v1/blocks``,
+``/v1/data_sources``) for pages and database items, renders each page's block
+tree to Markdown, and emits either:
+
+* ``EventRecorded`` dicts (the manifest/loader path, like ``linear.py`` and
+  ``slack.py``) with a real Notion permalink as ``sourceUrl`` so the projection
+  choke point materializes a ``(Source)-[:references]->(Event)`` pair; or
+* :class:`ConnectorSyncItem`s through :class:`NotionSyncAdapter` for the durable
+  ``#2639`` schedule/claim/complete sync worker — provenance arrives as the
+  bundle's ``sources[]`` row and each item carries the page id as its durable
+  ``external_coordinate`` (repeat sync dedups on it).
+
+Auth is the Notion Internal Integration token (``NOTION_API_KEY`` env var in the
+manifest path, the connector's decrypted credential in the worker path) — the
+token-first pattern the issue's scope settled on, matching ``LinearConnector``.
+The hosted Notion Public OAuth2 flow is a follow-up: ``/v1/connectors/notion/auth``
+answers 501 "not implemented yet" for every known source type without a flow.
+
+Rate limits (Notion docs: 3 req/s average, 180 req/min on non-Business plans):
+HTTP 429 carries ``Retry-After`` (at most 60 s). We honour it, capped at 60 s,
+with bounded retries; 5xx/transport failures back off exponentially. The token
+is never logged and never placed in an exception message.
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import logging
+import os
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "NOTION_API_KEY_ENV",
+    "NOTION_SOURCE_KIND_DATABASE_ENTRY",
+    "NOTION_SOURCE_KIND_PAGE",
+    "NotionAPIError",
+    "NotionConnector",
+    "NotionRateLimitError",
+    "NotionSyncAdapter",
+    "blocks_to_markdown",
+    "rich_text_to_markdown",
+]
+
+NOTION_API_KEY_ENV = "NOTION_API_KEY"
+
+_NOTION_API_BASE = "https://api.notion.com/v1"
+# Pinned API version: 2026-12-01 is the data-sources model (databases carry
+# data sources; rows are queried through /v1/data_sources/{id}/query with a
+# /v1/databases/{id}/query fallback for older workspaces).
+_NOTION_VERSION = "2026-12-01"
+_MAX_PAGE_SIZE = 100
+_DEFAULT_MAX_DEPTH = 5
+_DEFAULT_MAX_RETRIES = 4
+_DEFAULT_MAX_CONTENT_CHARS = 100_000
+_DEFAULT_MAX_PAGES = 1_000
+# Retry-After from Notion is "at most 60 seconds" (Request limits docs).
+_MAX_RETRY_AFTER_SECONDS = 60.0
+_TRANSPORT_BACKOFF_CAP_SECONDS = 30.0
+
+NOTION_SOURCE_KIND_PAGE = "notion_page"
+NOTION_SOURCE_KIND_DATABASE_ENTRY = "notion_database_entry"
+
+
+class NotionAPIError(RuntimeError):
+    """A Notion API call failed. ``status`` is the HTTP status (0 = transport)."""
+
+    def __init__(self, message: str, *, status: int = 0):
+        super().__init__(message)
+        self.status = status
+
+
+class NotionRateLimitError(NotionAPIError):
+    """Notion kept returning HTTP 429 after the retry budget was spent."""
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()  # noqa: UP017
+
+
+def _parse_iso(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)  # noqa: UP017
+    return parsed.astimezone(timezone.utc)  # noqa: UP017
+
+
+def _notion_after_iso(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")  # noqa: UP017
+
+
+def _retry_after_seconds(headers: Any) -> float | None:
+    """Parse a Retry-After header as seconds; None when absent/unreadable."""
+    if headers is None:
+        return None
+    try:
+        raw = headers.get("Retry-After")
+    except Exception:
+        return None
+    if raw is None:
+        return None
+    try:
+        return max(0.0, float(str(raw).strip()))
+    except (TypeError, ValueError):
+        return None
+
+
+# ── Rich text + block → Markdown ────────────────────────────────────────────
+
+
+def rich_text_to_markdown(rich_text: Any) -> str:
+    """Render a Notion rich_text array to Markdown with inline annotations."""
+    if not isinstance(rich_text, list):
+        return ""
+    parts: list[str] = []
+    for segment in rich_text:
+        if not isinstance(segment, dict):
+            continue
+        text = segment.get("plain_text")
+        if text is None:
+            text = (segment.get("text") or {}).get("content") or ""
+        text = str(text)
+        if not text:
+            continue
+        annotations = segment.get("annotations")
+        if isinstance(annotations, dict):
+            if annotations.get("code"):
+                text = f"`{text}`"
+            if annotations.get("bold"):
+                text = f"**{text}**"
+            if annotations.get("italic"):
+                text = f"*{text}*"
+            if annotations.get("strikethrough"):
+                text = f"~~{text}~~"
+        href = segment.get("href")
+        if not href:
+            link = (segment.get("text") or {}).get("link")
+            if isinstance(link, dict):
+                href = link.get("url")
+        if href:
+            text = f"[{text}]({href})"
+        parts.append(text)
+    return "".join(parts)
+
+
+def _plain_text(rich_text: Any) -> str:
+    if not isinstance(rich_text, list):
+        return ""
+    out: list[str] = []
+    for segment in rich_text:
+        if not isinstance(segment, dict):
+            continue
+        text = segment.get("plain_text")
+        if text is None:
+            text = (segment.get("text") or {}).get("content") or ""
+        out.append(str(text))
+    return "".join(out)
+
+
+def _block_url(block_data: Mapping[str, Any]) -> str:
+    for key in ("external", "file", "pdf"):
+        holder = block_data.get(key)
+        if isinstance(holder, dict) and isinstance(holder.get("url"), str):
+            return holder["url"]
+    url = block_data.get("url")
+    return url if isinstance(url, str) else ""
+
+
+_LIST_ITEM_TYPES = frozenset({
+    "bulleted_list_item", "numbered_list_item", "to_do", "toggle",
+})
+_CONTAINER_TYPES = frozenset({"column_list", "column", "synced_block"})
+
+
+def _indent_lines(text: str, prefix: str = "  ") -> str:
+    return "\n".join(
+        (prefix + line) if line.strip() else line for line in text.splitlines()
+    )
+
+
+def blocks_to_markdown(
+    blocks: Sequence[Mapping[str, Any]],
+    *,
+    children_of: Callable[[str], Sequence[Mapping[str, Any]]] | None = None,
+    max_depth: int = _DEFAULT_MAX_DEPTH,
+    depth: int = 0,
+    visited: set[str] | None = None,
+) -> str:
+    """Render a Notion block list to Markdown, recursing into child blocks.
+
+    ``children_of(block_id)`` fetches a block's children (the connector's
+    paginated ``/blocks/{id}/children`` client). Recursion is bounded by
+    ``max_depth`` (toggles/synced blocks/child columns nest without a natural
+    limit) and guarded against cycles with a ``visited`` set — a synced block
+    that points at itself must terminate, not recurse forever.
+
+    A block whose ``children`` list is embedded in the payload is rendered even
+    when ``children_of`` is None (pure-fixture use); when the block has
+    ``has_children`` and no fetcher is supplied, it renders its own text only.
+    """
+    if not blocks:
+        return ""
+    seen = visited if visited is not None else set()
+    lines: list[str] = []
+
+    def _children(block: Mapping[str, Any], block_data: Mapping[str, Any]):
+        if depth >= max_depth:
+            return []
+        embedded = block_data.get("children")
+        if isinstance(embedded, list):
+            return embedded
+        if not block.get("has_children") or children_of is None:
+            return []
+        block_id = block.get("id")
+        if not isinstance(block_id, str) or not block_id:
+            return []
+        if block_id in seen:
+            return []
+        seen.add(block_id)
+        try:
+            return list(children_of(block_id) or [])
+        except NotionAPIError:
+            raise
+        except Exception:
+            return []
+
+    for block in blocks:
+        if not isinstance(block, Mapping):
+            continue
+        btype = str(block.get("type") or "unsupported")
+        raw_data = block.get(btype)
+        block_data: Mapping[str, Any] = raw_data if isinstance(raw_data, Mapping) else {}
+
+        if btype == "table":
+            rows = _children(block, block_data)
+            rendered_rows = [
+                blocks_to_markdown(
+                    [row], children_of=children_of, max_depth=max_depth,
+                    depth=depth + 1, visited=seen)
+                for row in rows
+                if isinstance(row, Mapping) and row.get("type") == "table_row"
+            ]
+            rendered_rows = [r for r in rendered_rows if r.strip()]
+            if rendered_rows:
+                header = rendered_rows[0]
+                sep_cells = header.strip().strip("|").count("|") + 1
+                sep = "| " + " | ".join(["---"] * sep_cells) + " |"
+                lines.append("\n".join([header, sep, *rendered_rows[1:]]))
+            continue
+
+        text = rich_text_to_markdown(block_data.get("rich_text"))
+        rendered = ""
+
+        if btype == "paragraph":
+            rendered = text
+        elif btype in ("heading_1", "heading_2", "heading_3"):
+            level = int(btype[-1])
+            rendered = f"{'#' * level} {text}".strip()
+        elif btype == "bulleted_list_item":
+            rendered = f"- {text}".rstrip()
+        elif btype == "numbered_list_item":
+            rendered = f"1. {text}".rstrip()
+        elif btype == "to_do":
+            checked = "x" if block_data.get("checked") else " "
+            rendered = f"- [{checked}] {text}".rstrip()
+        elif btype == "toggle":
+            rendered = f"- {text}".rstrip()
+        elif btype == "quote":
+            rendered = f"> {text}".strip()
+        elif btype == "callout":
+            emoji = ""
+            icon = block_data.get("icon")
+            if isinstance(icon, dict) and icon.get("type") == "emoji":
+                emoji = str(icon.get("emoji") or "")
+            body = f"{emoji} {text}".strip()
+            rendered = f"> {body}".strip()
+        elif btype == "code":
+            language = str(block_data.get("language") or "")
+            code_text = _plain_text(block_data.get("rich_text"))
+            rendered = f"```{language}\n{code_text}\n```"
+        elif btype == "divider":
+            rendered = "---"
+        elif btype == "equation":
+            expression = str(block_data.get("expression") or _plain_text(block_data.get("rich_text")))
+            rendered = f"$$\n{expression}\n$$" if expression else ""
+        elif btype in ("bookmark", "embed", "link_preview"):
+            url = _block_url(block_data)
+            label = text or url
+            rendered = f"[{label}]({url})" if url else label
+        elif btype == "image":
+            url = _block_url(block_data)
+            caption = text or "image"
+            rendered = f"![{caption}]({url})" if url else caption
+        elif btype in ("video", "file", "pdf", "audio"):
+            url = _block_url(block_data)
+            label = text or btype
+            rendered = f"[{label}]({url})" if url else label
+        elif btype == "table_row":
+            cells = block_data.get("cells") or []
+            rendered_cells = [rich_text_to_markdown(cell) for cell in cells]
+            rendered = "| " + " | ".join(rendered_cells) + " |"
+        elif btype == "child_page" or btype == "child_database":
+            title = str(block_data.get("title") or "").strip()
+            rendered = f"### {title}" if title else ""
+        elif btype in _CONTAINER_TYPES or btype == "unsupported":
+            rendered = ""
+        else:
+            rendered = text
+
+        child_blocks = _children(block, block_data)
+        child_md = ""
+        if child_blocks:
+            child_md = blocks_to_markdown(
+                child_blocks, children_of=children_of, max_depth=max_depth,
+                depth=depth + 1, visited=seen)
+
+        pieces: list[str] = []
+        if rendered.strip():
+            pieces.append(rendered)
+        elif child_md:
+            pieces.append("")
+        if child_md.strip():
+            if btype in _LIST_ITEM_TYPES:
+                pieces.append(_indent_lines(child_md.strip()))
+            else:
+                pieces.append(child_md.strip())
+        if not pieces:
+            continue
+        lines.append("\n".join(pieces))
+
+    return "\n\n".join(piece for piece in lines if piece.strip())
+
+
+def _page_title(page: Mapping[str, Any]) -> str:
+    """Best-effort page title from a Notion page's properties."""
+    properties = page.get("properties")
+    if isinstance(properties, Mapping):
+        for value in properties.values():
+            if not isinstance(value, Mapping):
+                continue
+            if value.get("type") == "title":
+                title = _plain_text(value.get("title"))
+                if title.strip():
+                    return title.strip()
+        for value in properties.values():
+            if not isinstance(value, Mapping):
+                continue
+            title = _plain_text(value.get("title"))
+            if title.strip():
+                return title.strip()
+    title = page.get("title")
+    if isinstance(title, list):
+        rendered = _plain_text(title)
+        if rendered.strip():
+            return rendered.strip()
+    return ""
+
+
+def _page_parent_ref(page: Mapping[str, Any]) -> str:
+    parent = page.get("parent")
+    if not isinstance(parent, Mapping):
+        return ""
+    for key in ("database_id", "data_source_id", "page_id", "block_id"):
+        value = parent.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+class NotionConnector:
+    """Poll Notion pages + database items → EventRecorded dicts / sync items.
+
+    Env-first (matches Slack/GitHub/Linear #324): ``NOTION_API_KEY`` overrides
+    the manifest's ``api_key`` when set. ``allow_env=False`` is for the tenant
+    sync-worker path, where the credential comes from the connector row's
+    encrypted credential and the worker process's ambient env must never be
+    used for a tenant sync.
+    """
+
+    def __init__(
+        self,
+        config: dict[str, Any] | None = None,
+        api: Any = None,
+        *,
+        sleep_fn: Callable[[float], None] | None = None,
+        allow_env: bool = True,
+    ):
+        cfg = config or {}
+        env_api_key = os.environ.get(NOTION_API_KEY_ENV) if allow_env else None
+        self.api_key = env_api_key if env_api_key is not None else str(cfg.get("api_key") or "")
+        self.page_ids = [str(pid) for pid in (cfg.get("page_ids") or []) if str(pid).strip()]
+        self.database_ids = [
+            str(dbid) for dbid in (cfg.get("database_ids") or []) if str(dbid).strip()
+        ]
+        try:
+            self.limit = max(1, min(int(cfg.get("limit", _MAX_PAGE_SIZE)), _MAX_PAGE_SIZE))
+        except (TypeError, ValueError):
+            self.limit = _MAX_PAGE_SIZE
+        try:
+            self.days = max(0, int(cfg.get("days", 30)))
+        except (TypeError, ValueError):
+            self.days = 30
+        try:
+            self.max_depth = max(0, int(cfg.get("max_depth", _DEFAULT_MAX_DEPTH)))
+        except (TypeError, ValueError):
+            self.max_depth = _DEFAULT_MAX_DEPTH
+        try:
+            self.max_content_chars = max(
+                0, int(cfg.get("max_content_chars", _DEFAULT_MAX_CONTENT_CHARS)))
+        except (TypeError, ValueError):
+            self.max_content_chars = _DEFAULT_MAX_CONTENT_CHARS
+        try:
+            self.max_pages = max(1, int(cfg.get("max_pages", _DEFAULT_MAX_PAGES)))
+        except (TypeError, ValueError):
+            self.max_pages = _DEFAULT_MAX_PAGES
+        try:
+            self.timeout = float(cfg.get("timeout", 30.0))
+        except (TypeError, ValueError):
+            self.timeout = 30.0
+        try:
+            self.max_retries = max(0, int(cfg.get("max_retries", _DEFAULT_MAX_RETRIES)))
+        except (TypeError, ValueError):
+            self.max_retries = _DEFAULT_MAX_RETRIES
+        self.api_base = str(cfg.get("api_base") or _NOTION_API_BASE).rstrip("/")
+        self.notion_version = str(cfg.get("notion_version") or _NOTION_VERSION)
+        self.cursor = cfg.get("cursor") if isinstance(cfg.get("cursor"), (Mapping, str)) else None
+        self.api = api
+        self._sleep = sleep_fn or time.sleep
+        self._children_cache: dict[str, list[dict]] = {}
+
+    # ── HTTP ────────────────────────────────────────────────────────
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.api_key}",
+            "Notion-Version": self.notion_version,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+
+    def _request(self, method: str, path: str, payload: Mapping[str, Any] | None = None) -> dict:
+        """One Notion API request with bounded 429/5xx/transport retries.
+
+        429 honours ``Retry-After`` (capped at 60 s per Notion's quota docs);
+        5xx and transport errors back off exponentially. The token never enters
+        a log line or an exception message.
+        """
+        if not self.api_key:
+            return {}
+        url = f"{self.api_base}{path}"
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        attempt = 0
+        while True:
+            req = urllib.request.Request(url, data=data, headers=self._headers(), method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    raw = resp.read()
+                    if not raw:
+                        return {}
+                    parsed = json.loads(raw)
+                    return parsed if isinstance(parsed, dict) else {}
+            except urllib.error.HTTPError as exc:
+                status = int(getattr(exc, "code", 0) or 0)
+                retry_after = _retry_after_seconds(getattr(exc, "headers", None))
+                with contextlib.suppress(Exception):
+                    exc.read()
+                with contextlib.suppress(Exception):
+                    exc.close()
+                if status == 429:
+                    if attempt < self.max_retries:
+                        wait = retry_after if retry_after is not None else min(
+                            2.0 ** attempt, _MAX_RETRY_AFTER_SECONDS)
+                        wait = max(0.0, min(wait, _MAX_RETRY_AFTER_SECONDS))
+                        logger.warning(
+                            "Notion API rate limited (429); retrying in %.2fs "
+                            "(attempt %d/%d)", wait, attempt + 1, self.max_retries)
+                        self._sleep(wait)
+                        attempt += 1
+                        continue
+                    raise NotionRateLimitError(
+                        "notion api rate limited after retries", status=429) from None
+                if 500 <= status < 600 and attempt < self.max_retries:
+                    wait = min(2.0 ** attempt, _TRANSPORT_BACKOFF_CAP_SECONDS)
+                    logger.warning(
+                        "Notion API %d; retrying in %.2fs (attempt %d/%d)",
+                        status, wait, attempt + 1, self.max_retries)
+                    self._sleep(wait)
+                    attempt += 1
+                    continue
+                raise NotionAPIError(f"notion api http {status}", status=status) from None
+            except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+                if attempt < self.max_retries:
+                    wait = min(2.0 ** attempt, _TRANSPORT_BACKOFF_CAP_SECONDS)
+                    logger.warning(
+                        "Notion API transport error (%s); retrying in %.2fs "
+                        "(attempt %d/%d)", type(exc).__name__, wait,
+                        attempt + 1, self.max_retries)
+                    self._sleep(wait)
+                    attempt += 1
+                    continue
+                raise NotionAPIError(
+                    f"notion api transport error: {type(exc).__name__}") from None
+
+    def _iter_paginated(
+        self,
+        method: str,
+        path: str,
+        payload: Mapping[str, Any] | None = None,
+        *,
+        stop_when: Callable[[Mapping[str, Any]], bool] | None = None,
+    ) -> Iterator[dict]:
+        """Yield every result across Notion's start_cursor / next_cursor pages."""
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        page_count = 0
+        while True:
+            body: dict[str, Any] = dict(payload or {})
+            body.setdefault("page_size", self.limit)
+            if cursor:
+                body["start_cursor"] = cursor
+            data = self._request(method, path, body)
+            results = data.get("results") or []
+            if isinstance(results, list):
+                for item in results:
+                    if not isinstance(item, Mapping):
+                        continue
+                    if stop_when is not None and stop_when(item):
+                        return
+                    yield dict(item)
+            if not data.get("has_more"):
+                return
+            next_cursor = data.get("next_cursor")
+            if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+                return
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+            page_count += 1
+            if page_count >= self.max_pages:
+                logger.warning("Notion pagination hit max_pages=%d; truncating", self.max_pages)
+                return
+
+    # ── Cursor ──────────────────────────────────────────────────────
+
+    def _cursor_value(self) -> str | None:
+        raw = self.cursor
+        if isinstance(raw, Mapping):
+            for key in ("lastEditedTime", "last_edited_time"):
+                value = raw.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+            return None
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+        return None
+
+    def _since_datetime(self) -> datetime | None:
+        cursor_dt = _parse_iso(self._cursor_value())
+        if cursor_dt is not None:
+            return cursor_dt
+        if self.days > 0:
+            return datetime.now(timezone.utc) - timedelta(days=self.days)  # noqa: UP017
+        return None
+
+    def _advance_cursor(self, newest_iso: str | None) -> None:
+        if not newest_iso:
+            return
+        newest_dt = _parse_iso(newest_iso)
+        if newest_dt is None:
+            return
+        current_dt = _parse_iso(self._cursor_value())
+        if current_dt is not None and newest_dt <= current_dt:
+            return
+        self.cursor = {"lastEditedTime": newest_iso}
+
+    @staticmethod
+    def _is_newer(item: Mapping[str, Any], since_dt: datetime | None) -> bool:
+        if since_dt is None:
+            return True
+        edited_dt = _parse_iso(item.get("last_edited_time"))
+        if edited_dt is None:
+            return True
+        return edited_dt > since_dt
+
+    # ── Discovery ───────────────────────────────────────────────────
+
+    def _query_database_entries(self, database_id: str, since_dt: datetime | None) -> list[dict]:
+        safe_id = urllib.parse.quote(database_id, safe="")
+        payload: dict[str, Any] = {}
+        if since_dt is not None:
+            payload["filter"] = {
+                "timestamp": "last_edited_time",
+                "last_edited_time": {"after": _notion_after_iso(since_dt)},
+            }
+        last_exc: NotionAPIError | None = None
+        for path in (f"/data_sources/{safe_id}/query", f"/databases/{safe_id}/query"):
+            try:
+                return list(self._iter_paginated("POST", path, payload))
+            except NotionAPIError as exc:
+                last_exc = exc
+                if exc.status in (400, 404):
+                    continue
+                raise
+        if last_exc is not None:
+            logger.warning("Notion database query failed for %s: http %s",
+                           database_id, last_exc.status)
+        return []
+
+    def _workspace_database_ids(self) -> list[str]:
+        ids: list[str] = []
+        for value in ("data_source", "database"):
+            body = {"filter": {"property": "object", "value": value}}
+            try:
+                for obj in self._iter_paginated("POST", "/search", body):
+                    oid = obj.get("id")
+                    if isinstance(oid, str) and oid and oid not in ids:
+                        ids.append(oid)
+            except NotionAPIError as exc:
+                # An older API version rejects the newer `data_source` filter
+                # value with 400 — fall through to the `database` leg.
+                if exc.status in (400, 404):
+                    continue
+                raise
+        return ids
+
+    def _page_candidates(self, since_dt: datetime | None) -> list[tuple[dict, str]]:
+        """Pages + database items edited after ``since_dt``, deduped by page id."""
+        candidates: list[tuple[dict, str]] = []
+        seen: set[str] = set()
+
+        def _add(page: Mapping[str, Any], source_kind: str) -> None:
+            page_id = page.get("id")
+            if not isinstance(page_id, str) or not page_id or page_id in seen:
+                return
+            if page.get("archived") or page.get("in_trash"):
+                return
+            if not self._is_newer(page, since_dt):
+                return
+            seen.add(page_id)
+            candidates.append((dict(page), source_kind))
+
+        # Scoping: an explicit page_ids/database_ids list RESTRICTS the scope to
+        # exactly what was listed; with neither configured we search the whole
+        # workspace (pages + databases the integration can access).
+        explicit_scope = bool(self.page_ids or self.database_ids)
+        database_ids = list(self.database_ids)
+        if not explicit_scope:
+            database_ids = self._workspace_database_ids()
+        for db_id in database_ids:
+            for entry in self._query_database_entries(db_id, since_dt):
+                _add(entry, NOTION_SOURCE_KIND_DATABASE_ENTRY)
+
+        if self.page_ids:
+            for page_id in self.page_ids:
+                safe = urllib.parse.quote(page_id, safe="")
+                try:
+                    page = self._request("GET", f"/pages/{safe}")
+                except NotionAPIError as exc:
+                    logger.warning("Notion page fetch failed for %s: http %s",
+                                   page_id, exc.status)
+                    continue
+                if isinstance(page, dict) and page.get("id"):
+                    _add(page, NOTION_SOURCE_KIND_PAGE)
+        elif not explicit_scope:
+            body = {
+                "filter": {"property": "object", "value": "page"},
+                "sort": {"direction": "descending", "timestamp": "last_edited_time"},
+            }
+            for page in self._iter_paginated(
+                "POST", "/search", body,
+                stop_when=lambda item: not self._is_newer(item, since_dt),
+            ):
+                _add(page, NOTION_SOURCE_KIND_PAGE)
+
+        return candidates
+
+    # ── Content extraction ──────────────────────────────────────────
+
+    def list_block_children(self, block_id: str) -> list[dict]:
+        cached = self._children_cache.get(block_id)
+        if cached is not None:
+            return cached
+        safe = urllib.parse.quote(str(block_id), safe="")
+        blocks = list(self._iter_paginated("GET", f"/blocks/{safe}/children"))
+        self._children_cache[block_id] = blocks
+        return blocks
+
+    def _page_content(self, page: Mapping[str, Any]) -> tuple[str, str]:
+        page_id = str(page.get("id") or "")
+        title = _page_title(page) or "Untitled"
+        body_md = ""
+        if page_id:
+            blocks = self.list_block_children(page_id)
+            body_md = blocks_to_markdown(
+                blocks, children_of=self.list_block_children, max_depth=self.max_depth)
+        content = f"# {title}\n\n{body_md}".strip() if body_md else f"# {title}"
+        if self.max_content_chars and len(content) > self.max_content_chars:
+            content = content[: self.max_content_chars]
+        return title, content
+
+    def collect(self) -> tuple[list[tuple[dict, str, str, str]], str | None]:
+        """Collect ``(page, source_kind, title, content)`` for every new page."""
+        if not self.api_key:
+            return [], None
+        self._children_cache = {}
+        since_dt = self._since_datetime()
+        candidates = self._page_candidates(since_dt)
+        collected: list[tuple[dict, str, str, str]] = []
+        newest_iso: str | None = None
+        for page, source_kind in candidates:
+            edited = page.get("last_edited_time")
+            if isinstance(edited, str) and edited:
+                edited_dt = _parse_iso(edited)
+                newest_dt = _parse_iso(newest_iso)
+                if edited_dt is not None and (newest_dt is None or edited_dt > newest_dt):
+                    newest_iso = edited
+            title, content = self._page_content(page)
+            collected.append((page, source_kind, title, content))
+        return collected, newest_iso
+
+    # ── Event mapping ───────────────────────────────────────────────
+
+    def _page_to_event(
+        self,
+        page: Mapping[str, Any],
+        *,
+        title: str,
+        content: str,
+        source_kind: str,
+    ) -> dict | None:
+        page_id = str(page.get("id") or "")
+        if not page_id:
+            return None
+        if not title:
+            title = "Untitled"
+        created = page.get("created_time") or ""
+        url = page.get("url")
+        if not isinstance(url, str) or not url:
+            url = f"https://www.notion.so/{page_id.replace('-', '')}"
+        parent_ref = _page_parent_ref(page)
+        source = f"notion:{parent_ref}" if parent_ref else "notion:"
+        # #8010: the stored `object` is capped at 200 chars for display, but the
+        # version digest must hash the FULL text — a body edit past char 200 has
+        # to move the :Source version or every derived Event reads `current`.
+        full_text = f"{title}\x00{content}"
+        return {
+            "type": "EventRecorded",
+            "eventId": f"notion-page-{page_id}",
+            "eventKind": "notion.page.updated",
+            "subject": f"page:notion:{page_id}",
+            "object": title[:200],
+            "textDigest": hashlib.sha256(full_text.encode("utf-8")).hexdigest(),
+            "startedAt": created,
+            "endedAt": None,
+            "source": source,
+            "sourceUrl": url,
+            "sourceKind": source_kind,
+            "participants": [],
+        }
+
+    # ── Polling / ingest ────────────────────────────────────────────
+
+    def poll(self) -> list[dict]:
+        """Fetch new/changed pages + database items → EventRecorded dicts."""
+        if not self.api_key:
+            return []
+        try:
+            collected, newest_iso = self.collect()
+        except NotionAPIError as exc:
+            logger.warning("Notion poll failed: %s", exc)
+            return []
+        events: list[dict] = []
+        for page, source_kind, title, content in collected:
+            event = self._page_to_event(
+                page, title=title, content=content, source_kind=source_kind)
+            if event is not None:
+                events.append(event)
+        self._advance_cursor(newest_iso)
+        return events
+
+    def ingest(self, proj) -> int:
+        """Poll + apply to projection. Returns count of applied events.
+
+        #9068: the batch is gated BEFORE the first ``apply`` — the connector
+        folds straight into the projection with no SDK door in front of it.
+        """
+        from tortoise.connectors import _gate_kinds
+
+        events = self.poll()
+        _gate_kinds(proj, events)
+        count = 0
+        for ev in events:
+            proj.apply(ev)
+            count += 1
+        return count
+
+
+# ── Durable sync worker adapter (#2639) ────────────────────────────────────
+
+
+class NotionSyncAdapter:
+    """``ConnectorSyncAdapter`` for the durable Postgres sync worker.
+
+    The credential is the connector row's decrypted Notion token (never the
+    worker process's ambient env — ``allow_env=False``); the committed cursor
+    is ``{"lastEditedTime": <iso>}``. Each item's durable external coordinate
+    is ``notion:<page_id>`` so a repeat sync over the same page dedups instead
+    of minting a second Point.
+    """
+
+    provider = "notion"
+
+    def __init__(
+        self,
+        *,
+        sleep_fn: Callable[[float], None] | None = None,
+        connector_factory: Callable[..., NotionConnector] | None = None,
+    ):
+        self._sleep = sleep_fn
+        self._factory = connector_factory or NotionConnector
+
+    def poll(self, *, connector: Mapping[str, Any], cursor: Mapping[str, Any] | None,
+             credential: str | None) -> Any:
+        from tortoise.connectors.sync_worker import (
+            ConnectorSyncItem,
+            SyncBatch,
+            SyncPermanentError,
+            SyncRetryableError,
+        )
+
+        cfg = dict(connector.get("config") or {}) if isinstance(connector.get("config"), Mapping) else {}
+        api_key = credential if credential else str(cfg.get("api_key") or "")
+        if not api_key:
+            raise SyncPermanentError("notion_missing_credential")
+        cfg["api_key"] = api_key
+        if cursor:
+            cfg["cursor"] = dict(cursor)
+        notion = self._factory(cfg, sleep_fn=self._sleep, allow_env=False)
+        try:
+            collected, newest_iso = notion.collect()
+        except NotionAPIError as exc:
+            # The worker classifies adapter exceptions as retryable, but keep
+            # the distinction explicit so a 4xx credential refusal surfaces as
+            # retryable-transport rather than silently vanishing.
+            raise SyncRetryableError("notion_api_failed") from exc
+
+        items: list[Any] = []
+        for page, source_kind, title, content in collected:
+            page_id = str(page.get("id") or "")
+            if not page_id or not content.strip():
+                continue
+            url = page.get("url")
+            items.append(ConnectorSyncItem(
+                external_coordinate=f"notion:{page_id}",
+                content=content,
+                kind="statement",
+                source_url=url if isinstance(url, str) else "",
+                source_kind=source_kind,
+                occurred_at=(page.get("last_edited_time")
+                             if isinstance(page.get("last_edited_time"), str) else None),
+                properties={
+                    "title": title[:200],
+                    "lastEditedTime": str(page.get("last_edited_time") or ""),
+                    "objectType": ("database_entry"
+                                   if source_kind == NOTION_SOURCE_KIND_DATABASE_ENTRY
+                                   else "page"),
+                },
+            ))
+        next_cursor = {"lastEditedTime": newest_iso} if newest_iso else None
+        return SyncBatch(
+            items=tuple(items),
+            next_cursor=next_cursor,
+            metrics={"scanned": len(collected), "emitted": len(items)},
+        )
