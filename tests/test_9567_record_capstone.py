@@ -56,7 +56,7 @@ import time
 import uuid
 from collections import Counter
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -2488,8 +2488,8 @@ def _ports_collided(text: str) -> bool:
 class Pooler:
     """One transaction-mode pooler in front of the armed record (D9 G1)."""
 
-    dsn: str  # the APPLICATION role, reached through the pooler
-    admin_dsn: str | None  # the pooler's admin console (local provisioning only)
+    dsn: str = field(repr=False)  # the APPLICATION role, reached through the pooler
+    admin_dsn: str | None = field(repr=False)  # the pooler's admin console
     provisioned: bool  # True when THIS fixture stood the pooler up
     label: str
 
@@ -2519,6 +2519,7 @@ def pooler(armed):
 
     import psycopg2
     from psycopg2 import sql as pgsql
+    from psycopg2.extensions import encrypt_password
 
     from tests.test_9078_record_written_by_production_path import RECORD_APP_ROLE
 
@@ -2534,6 +2535,10 @@ def pooler(armed):
     # Role credentials are cluster-wide. Give each run its own login with
     # inherited app privileges so concurrent runs never rotate a shared password.
     login = f"record_pooler_{uuid.uuid4().hex}"
+    # SCRAM passthrough requires the exact same verifier (including the salt)
+    # in PostgreSQL and PgBouncer. The console login is local to PgBouncer.
+    login_verifier = encrypt_password(password, login, armed.conn, "scram-sha-256")
+    admin_verifier = encrypt_password(admin_password, admin_user, armed.conn, "scram-sha-256")
     name: str | None = None
     workdir: str | None = None
     try:
@@ -2541,7 +2546,7 @@ def pooler(armed):
             cur.execute(
                 pgsql.SQL("CREATE ROLE {} LOGIN INHERIT NOBYPASSRLS PASSWORD {} IN ROLE {}").format(
                     pgsql.Identifier(login),
-                    pgsql.Literal(password),
+                    pgsql.Literal(login_verifier),
                     pgsql.Identifier(RECORD_APP_ROLE),
                 )
             )
@@ -2558,8 +2563,8 @@ def pooler(armed):
         ini = Path(workdir) / "pgbouncer.ini"
         userlist = Path(workdir) / "userlist.txt"
         userlist.write_text(
-            f'"{login}" "{password}"\n'
-            f'"{admin_user}" "{admin_password}"\n',
+            f'"{login}" "{login_verifier}"\n'
+            f'"{admin_user}" "{admin_verifier}"\n',
             encoding="utf-8",
         )
         os.chmod(userlist, 0o600)
