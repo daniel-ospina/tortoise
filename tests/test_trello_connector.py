@@ -107,6 +107,9 @@ class FakeTrello:
         self.member = member or {"id": "m1", "username": "alice",
                                  "fullName": "Alice"}
         self.ignore_before = ignore_before
+        # Cards that exist upstream but are NOT on the polled board(s) — what
+        # `GET /cards/{id}` returns for a card moved to an unselected board.
+        self.upstream_cards: dict[str, dict] = {}
         self.calls: list[tuple[str, dict]] = []
 
     def __call__(self, method, path, params):
@@ -123,6 +126,15 @@ class FakeTrello:
             for board in self.boards:
                 if board["id"] == parts[1]:
                     return dict(board)
+            raise TrelloAPIError("trello_not_found", status=404,
+                                 permanent=True)
+        if len(parts) == 2 and parts[0] == "cards":
+            for card in self.cards:
+                if str(card.get("id")) == parts[1]:
+                    return dict(card)
+            alive = self.upstream_cards.get(parts[1])
+            if alive is not None:
+                return dict(alive)
             raise TrelloAPIError("trello_not_found", status=404,
                                  permanent=True)
         if len(parts) == 3 and parts[0] == "boards":
@@ -587,6 +599,8 @@ def test_vanished_board_is_skipped_not_fatal(sdk) -> None:
             super().__init__(boards=boards, cards=[])
             self.cards_by_board = cards_by_board
             self.vanish: set[str] = set()
+            self.reject: set[str] = set()
+            self.denied: set[str] = set()
 
         def __call__(self, method, path, params):
             parts = [p for p in path.split("/") if p]
@@ -595,6 +609,12 @@ def test_vanished_board_is_skipped_not_fatal(sdk) -> None:
                 self.calls.append((path, dict(params)))
                 if board_id in self.vanish:
                     raise TrelloAPIError("trello_not_found", status=404,
+                                         permanent=True)
+                if board_id in self.reject:
+                    raise TrelloAPIError("trello_request_failed", status=400,
+                                         permanent=True)
+                if board_id in self.denied:
+                    raise TrelloAPIError("trello_auth_failed", status=401,
                                          permanent=True)
                 if resource == "lists":
                     return [dict(v) for v in self.lists.values()]
@@ -634,6 +654,66 @@ def test_vanished_board_is_skipped_not_fatal(sdk) -> None:
     ).result_set[0][0] == "Write onboarding doc"
     assert "card1" in (cp.tables["connectors"][0]["sync_cursor"]
                         .get("cards") or {})
+
+    # The same for a board Trello REJECTS (400, e.g. a malformed configured
+    # id): one bad board must not dead-letter the connector either.
+    fake.vanish.discard("b1")
+    fake.reject.add("b1")
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    third = worker.run_one(T0)
+    assert third is not None and third.status == "done", third
+    assert proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloDeleted"
+    ).result_set[0][0] is False
+    assert proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card2'}) RETURN o.title"
+    ).result_set[0][0] == "Write onboarding doc"
+
+    # And a board whose access was revoked while the TOKEN is still valid: the
+    # credential is confirmed before deciding the failure is fatal.
+    fake.reject.discard("b1")
+    fake.denied.add("b1")
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    fourth = worker.run_one(T0)
+    assert fourth is not None and fourth.status == "done", fourth
+    assert proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card2'}) RETURN o.title"
+    ).result_set[0][0] == "Write onboarding doc"
+
+
+def test_card_moved_to_an_unselected_board_is_not_deleted(sdk) -> None:
+    """Absence from the watched boards is not proof of deletion: a card the
+    API still returns (it moved to a board this connector does not poll) must
+    keep its WorkItem, not be tombstoned as `trello.card.deleted`."""
+    fake = FakeTrello(cards=[_card(), _card("card2")])
+    cp = _connector_cp(config={"board_ids": [BOARD_ID]})
+    worker = _run_trello_worker(cp, sdk, fake)
+    proj = sdk._get_proj()
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+
+    # card1 moves to another board: it leaves the polled board's card list but
+    # still exists upstream.
+    fake.cards = [_card("card2")]
+    fake.upstream_cards["card1"] = dict(_card("card1"), idBoard="b-other")
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    moved_away = worker.run_one(T0)
+    assert moved_away is not None and moved_away.status == "done", moved_away
+    assert list(proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) "
+        "RETURN o.trelloDeleted, o.title").result_set[0]) == [
+            False, "Write onboarding doc"]
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) RETURN e.eventKind"
+    ).result_set[0][0] == "trello.card.created"
+    # A card that is really gone (probe 404) is still tombstoned.
+    fake.upstream_cards.clear()
+    fake.cards = []
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    assert proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloDeleted"
+    ).result_set[0][0] is True
 
 
 def test_trello_erasure_tombstone_withholds_reingested_card(sdk) -> None:
@@ -988,7 +1068,7 @@ def trello_client(tmp_path, monkeypatch):
 
 
 def test_hosted_auth_connect_rotate_and_boards(trello_client) -> None:
-    tc, cp, _fake = trello_client
+    tc, cp, fake = trello_client
 
     # The authorize URL is the 2-click start target; state is informational.
     started = tc.post("/v1/connectors/trello/auth")
@@ -1047,14 +1127,23 @@ def test_hosted_auth_connect_rotate_and_boards(trello_client) -> None:
     row = cp.tables["connectors"][0]
     assert row["sync_cursor"] == {"schema": 1, "cards": {}, "boards": {}}
     assert int(row["config_generation"]) == 2
+    fake.boards.append({"id": "b2", "name": "Second", "closed": False,
+                        "url": "https://trello.com/b/b2"})
     rotated = tc.post("/v1/connectors/trello/connect", json={
-        "token": "tok-1", "board_ids": [BOARD_ID, "b2"]})
+        "token": "tok-1", "board_ids": ["b2"]})
     assert rotated.status_code == 200, rotated.text
     assert len(cp.tables["connectors"]) == 1
     row = cp.tables["connectors"][0]
-    assert row["config"]["board_ids"] == [BOARD_ID, "b2"]
+    assert row["config"]["board_ids"] == ["b2"]
     assert row["sync_cursor"] is None
     assert int(row["config_generation"]) == 3
+
+    # A board id the token cannot see is refused, naming it — persisting it
+    # would 400 on every later poll.
+    bogus = tc.post("/v1/connectors/trello/connect", json={
+        "token": "tok-1", "board_ids": [BOARD_ID, "not-a-board"]})
+    assert bogus.status_code == 422, bogus.text
+    assert "not-a-board" in bogus.text
 
 
 def test_hosted_trello_rotation_refuses_a_foreign_graph_row(

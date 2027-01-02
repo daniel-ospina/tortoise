@@ -699,6 +699,25 @@ class TrelloConnector:
             return None
         return data
 
+    def _probe_card(self, card_id: str, *, api_key: str,
+                    token: str) -> dict[str, Any] | None:
+        """``GET /cards/{id}`` — the card itself, or None when it is gone.
+
+        Disambiguates "removed from every watched board" from "moved to a
+        board this connector does not poll": only the upstream 404 is a
+        deletion, so a live card is never labelled ``trello.card.deleted``.
+        """
+        try:
+            data = self._get(
+                f"/cards/{urllib.parse.quote(card_id, safe='')}",
+                {"fields": "id,idBoard,idList,closed,dateLastActivity"},
+                api_key=api_key, token=token)
+        except TrelloAPIError as exc:
+            if exc.code in ("trello_not_found", "trello_request_failed"):
+                return None
+            raise
+        return dict(data) if isinstance(data, Mapping) else None
+
     def _polled_boards(self, connector: Mapping[str, Any] | None, *,
                        api_key: str, token: str) -> list[dict[str, Any]]:
         configured = self._configured_boards(connector)
@@ -917,16 +936,25 @@ class TrelloConnector:
                     board_id, api_key=api_key, token=token,
                     include_comments=include_comments, max_pages=max_pages)
             except TrelloAPIError as exc:
-                if exc.code == "trello_not_found":
-                    # The board vanished between the board read and its
-                    # sub-resources (deleted, or access revoked — a real race
-                    # in the default all-boards mode). Skipping it leaves its
-                    # cards in the cursor (an unpolled board is never a
-                    # deletion) and keeps ONE missing board from dead-lettering
-                    # the tenant's whole connector.
+                if exc.code in ("trello_not_found", "trello_request_failed"):
+                    # One board the connector cannot read — gone, or a
+                    # configured id Trello rejects — must not dead-letter the
+                    # tenant's whole connector: the job would be parked and NO
+                    # board would mirror. Skipping it leaves its cards in the
+                    # cursor (an unpolled board is never a deletion).
                     logger.warning(
-                        "Trello board %s not found or inaccessible — skipped "
-                        "this poll", board_id)
+                        "Trello board %s not readable (%s) — skipped this poll",
+                        board_id, exc.code)
+                    continue
+                if exc.code == "trello_auth_failed":
+                    # Access to ONE board can be revoked while the token still
+                    # works for the rest, so confirm the credential before
+                    # letting a single board fail the sync. A bad token raises
+                    # here and stays fatal.
+                    self.validate_token(api_key=api_key, token=token)
+                    logger.warning(
+                        "Trello board %s denied but the token is valid — "
+                        "skipped this poll", board_id)
                     continue
                 raise
             entry = {
@@ -1164,6 +1192,17 @@ class TrelloConnector:
                 new_states[card_id] = dict(previous)
                 continue
             if previous.get("deleted"):
+                new_states[card_id] = dict(previous)
+                continue
+            # Absence from the watched boards is not proof of deletion: the
+            # card may have MOVED to a board this connector does not poll.
+            # One probe tells the two apart, so a live card is never labelled
+            # `deleted` in the graph.
+            alive = self._probe_card(card_id, api_key=api_key, token=token)
+            if alive is not None:
+                # Still exists upstream, just not on a watched board: keep the
+                # mirrored state and re-probe next poll (so a LATER deletion is
+                # still detected).
                 new_states[card_id] = dict(previous)
                 continue
             state = card_record_state(

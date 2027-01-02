@@ -67346,6 +67346,30 @@ async def connect_trello_connector(
         raise HTTPException(
             status_code=400, detail="Invalid Trello credentials") from None
 
+    if body.board_ids:
+        # A board id the token cannot see (a pasted URL, a typo, a revoked
+        # board) would otherwise be persisted and 400 on every later poll.
+        # Refuse it here, naming the ids, while the caller is still present.
+        def _known_board_ids() -> set[str]:
+            return {str(b["id"]) for b in TrelloConnector(
+                config={"api_key": api_key}).list_boards(
+                    token=body.token, include_closed=True)}
+
+        try:
+            known_boards = await _cp_offload(
+                _known_board_ids, op="trello_validate_boards", pool="oauth")
+        except TrelloAPIError:
+            raise HTTPException(
+                status_code=400,
+                detail="Could not verify the selected Trello boards") from None
+        unknown_boards = sorted(
+            b for b in body.board_ids if b not in known_boards)
+        if unknown_boards:
+            raise HTTPException(
+                status_code=422,
+                detail="Unknown Trello board ids: "
+                       + ", ".join(unknown_boards))
+
     config: dict = {}
     if body.board_ids is not None:
         config["board_ids"] = list(body.board_ids)
