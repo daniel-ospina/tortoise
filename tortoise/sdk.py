@@ -22327,9 +22327,9 @@ class TortoiseSDK:
 
         interval = monitoring.event_retention_interval()
         now = time.monotonic()
-        if now - TortoiseSDK._EVENT_PURGE_LAST < interval:
+        if now - type(self)._EVENT_PURGE_LAST < interval:
             return
-        TortoiseSDK._EVENT_PURGE_LAST = now
+        type(self)._EVENT_PURGE_LAST = now
         try:
             from .event_store import purge_expired, purge_overflow
 
@@ -49187,8 +49187,8 @@ class TortoiseSDK:
             src if self._is_serves_operator(label, None) else None,
         )
 
-    @staticmethod
-    def _effective_direction(op_type: str, direction: str | None,
+    @classmethod
+    def _effective_direction(cls, op_type: str, direction: str | None,
                              semantics: str | None, *,
                              label: str | None = None) -> str:
         """The direction the WRITE will store, resolved by the writer's own steps.
@@ -49219,15 +49219,15 @@ class TortoiseSDK:
         spelling. Every shipped row resolves that spelling to the same meaning,
         and the execution door remains the backstop.
         """
-        if TortoiseSDK._is_serves_operator(label, semantics) and (
+        if cls._is_serves_operator(label, semantics) and (
             direction is None or direction in ("bidirectional", "unidirectional", "->")
         ):
             return "->"
         if semantics is not None and not _declares_direction(op_type, direction):
-            derived = TortoiseSDK._direction_from_semantics(semantics)
+            derived = cls._direction_from_semantics(semantics)
             if derived is not None:
                 direction = derived
-        direction = TortoiseSDK._canonical_direction(op_type, direction)
+        direction = cls._canonical_direction(op_type, direction)
         # Step 4's last half, verbatim from the writer's own block: the legacy
         # DEFAULT spelling means "the caller stated nothing", which for this
         # mechanism reads `->`. An explicit `<->` still records mutual necessity.
@@ -83198,8 +83198,8 @@ class TortoiseSDK:
                 return _preview, _apply_entity_to_cache
             return _apply_entity_to_cache()
 
-    @staticmethod
-    def _echo_matches(stored, passed) -> bool:
+    @classmethod
+    def _echo_matches(cls, stored, passed) -> bool:
         """Does `stored` REPRESENT the value this call passed? (create echo only)
 
         Deliberately different from `_same_journal_value` (the journal
@@ -83222,11 +83222,11 @@ class TortoiseSDK:
         """
         if isinstance(stored, (list, tuple)) and isinstance(passed, (list, tuple)):
             return len(stored) == len(passed) and all(
-                TortoiseSDK._echo_matches(x, y)
+                cls._echo_matches(x, y)
                 for x, y in zip(stored, passed, strict=True))
         if isinstance(stored, dict) and isinstance(passed, dict):
             return stored.keys() == passed.keys() and all(
-                TortoiseSDK._echo_matches(stored[k], passed[k]) for k in stored)
+                cls._echo_matches(stored[k], passed[k]) for k in stored)
         if type(stored) is not type(passed):
             return False
         try:
@@ -97874,8 +97874,8 @@ class TortoiseSDK:
         "rawStateAt",
     })
 
-    @staticmethod
-    def _same_journal_value(a, b) -> bool:
+    @classmethod
+    def _same_journal_value(cls, a, b) -> bool:
         """#5024: TYPE-AWARE equality for the repeat-safety test.
 
         Plain `==` is fail-OPEN here, because Python folds the type away:
@@ -97907,11 +97907,11 @@ class TortoiseSDK:
             return False
         if isinstance(a, (list, tuple)):
             return len(a) == len(b) and all(
-                TortoiseSDK._same_journal_value(x, y)
+                cls._same_journal_value(x, y)
                 for x, y in zip(a, b, strict=True))
         if isinstance(a, dict):
             return a.keys() == b.keys() and all(
-                TortoiseSDK._same_journal_value(a[k], b[k]) for k in a)
+                cls._same_journal_value(a[k], b[k]) for k in a)
         return a == b
 
     def _source_payload_is_noop(self, payload: dict,
