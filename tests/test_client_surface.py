@@ -417,3 +417,42 @@ def test_the_protocol_pin_literal_is_declared_once_and_never_restated_in_prose()
         "state the rule version-free (each dist owns its pin; the two need not match) "
         "and point at the requirement line instead (#15310):\n  " + "\n  ".join(restated)
     )
+
+
+def test_closed_port_requires_transport_evidence():
+    import httpx
+
+    from client.verify_client_transport import _cause_chain, _is_connection_failure
+
+    # The engine's MCP version can differ from the wheel's. Reproduce the
+    # wrapper and task group from fastmcp-slim 4.2.10 without importing it.
+    class MCPError(Exception):
+        pass
+
+    timeout = MCPError("Timed out while waiting for response.")
+    assert not _is_connection_failure(timeout, httpx)
+    connect = httpx.ConnectTimeout("")
+    timeout.__context__ = ExceptionGroup("unhandled errors in a TaskGroup", [connect])
+    assert _is_connection_failure(timeout, httpx)
+
+    for error in (
+        TypeError('Invalid "auth" argument'),
+        AttributeError("'dict' object has no attribute 'model_dump'"),
+        ImportError("missing client dependency"),
+        RuntimeError("unknown failure"),
+        TimeoutError(),
+        httpx.ReadTimeout(""),
+    ):
+        wrapper = RuntimeError("Client failed to connect")
+        wrapper.__cause__ = error
+        assert not _is_connection_failure(wrapper, httpx)
+        timeout.__context__ = ExceptionGroup("mixed failures", [connect, error])
+        assert not _is_connection_failure(timeout, httpx)
+
+    cycle = RuntimeError()
+    cycle.__cause__ = cycle
+    assert _cause_chain(cycle) == [cycle]
+    deep = ConnectionRefusedError()
+    for _ in range(30):
+        deep = ExceptionGroup("nested", [deep])
+    assert not _is_connection_failure(deep, httpx)

@@ -83,19 +83,27 @@ def _cause_chain(exc: BaseException) -> list[BaseException]:
     while current is not None and id(current) not in seen and len(chain) < 25:
         seen.add(id(current))
         chain.append(current)
-        current = current.__cause__ or current.__context__
+        # FastMCP 4.2.10 translates ConnectTimeout into MCPError, leaving
+        # the original transport exception in the task group's sole child.
+        # A mixed group cannot prove that every failure was network-related.
+        if isinstance(current, BaseExceptionGroup):
+            if len(current.exceptions) != 1:
+                break
+            current = current.exceptions[0]
+        else:
+            current = current.__cause__ or current.__context__
     return chain
 
 
-def _is_connection_failure(exc: BaseException) -> bool:
-    chain = _cause_chain(exc)
-    refused = (ConnectionRefusedError, ConnectionError)
-    transport_errors = ("ConnectError", "NetworkError", "TransportError")
-    return any(
-        isinstance(link, refused)
-        or type(link).__name__ in transport_errors
-        for link in chain
-    )
+def _is_connection_failure(exc: BaseException, fork) -> bool:
+    for link in _cause_chain(exc):
+        if isinstance(link, (TypeError, AttributeError, ImportError)):
+            return False
+        if isinstance(link, (ConnectionError, fork.ConnectTimeout)):
+            return True
+        if type(link).__name__ in ("ConnectError", "NetworkError", "TransportError"):
+            return True
+    return False
 
 
 def _transport_fork():
@@ -196,7 +204,7 @@ def main() -> int:
     try:
         mcp_client.list_tools()
     except BaseException as exc:
-        if _is_connection_failure(exc):
+        if _is_connection_failure(exc, fork):
             print(f"OK  transport reached the network layer (closed port): "
                   f"{type(exc).__name__}", flush=True)
         else:
