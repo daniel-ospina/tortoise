@@ -45,6 +45,7 @@ fails inside the write itself.
 from __future__ import annotations
 
 import ast
+import builtins
 import re
 from pathlib import Path
 
@@ -1020,15 +1021,21 @@ def _statement_text(call: ast.Call) -> str | None:
 
     The statement is the first ARGUMENT THAT IS A STRING — `_run(proj, cypher,
     params)` puts the projection first, so reading `args[0]` would render `proj`.
-    A `JoinedStr` (the `_DUE_PREDICATE` statements) contributes its constant
-    parts; an argument that is a variable (`ensure_subscription_schema`'s loop
-    `stmt`) has no renderable text, and `None` is then treated as MUTATING — the
-    pin fails closed rather than skipping a site it cannot read.
+    A `JoinedStr` is RENDERED against the module's own namespace (the same
+    `_render_fstring` the raw-handle pin uses), so the `_DUE_PREDICATE`
+    statements still classify as reads. An interpolated part that cannot be
+    rendered (`f"... {update_clause}"` with a local) has no knowable text, and
+    `None` is then treated as MUTATING — the pin fails closed rather than
+    dropping the interpolation and calling a writer read-only. The same holds
+    for an argument that is a variable (`ensure_subscription_schema`'s loop
+    `stmt`).
     """
     for arg in call.args:
         if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
             return arg.value
         if isinstance(arg, ast.JoinedStr):
+            if any(isinstance(v, ast.FormattedValue) for v in arg.values):
+                return _render_fstring(arg)
             parts = [v.value for v in arg.values
                      if isinstance(v, ast.Constant) and isinstance(v.value, str)]
             return " ".join(parts)
@@ -1039,10 +1046,13 @@ def _write_path_functions(tree: ast.Module) -> frozenset[str]:
     """Functions that issue a MUTATING statement through `_run` — derived.
 
     Uses `_statement_writes`, the same predicate `_run` gates on, so the pin and
-    the funnel cannot disagree about what a write is. Read-only funnel callers
-    (`_due_subscriptions`, the readers) are excluded: there is no refusal for
-    their statements to swallow, and the artifact that admits a read into the
-    write set is a classifier change, which re-derives this set.
+    the funnel cannot disagree about what a write is. A statement that cannot be
+    rendered (a local-variable interpolation, `ensure_subscription_schema`'s
+    loop `stmt`) fails CLOSED into this set, so a read-only caller with an
+    unrenderable f-string (`count_subscriptions`) is conservatively treated as
+    a writer; that only tightens the swallow pin (it must arm any handler it
+    has). A module-constant f-string renders, so a read-only caller like
+    `_due_subscriptions` stays out.
     """
     out = {"_run"}
     for fn in ast.walk(tree):
@@ -1099,14 +1109,25 @@ def _handler_type_names(node: ast.expr | None) -> set[str]:
     return set()
 
 
+#: Builtin type names that are NOT `BaseException` subclasses (derived, never a
+#: hand-typed list). A handler naming one (`except object:`, `except int:`)
+#: raises `TypeError` while MATCHING and replaces the refusal instead of
+#: propagating it, so it can never arm a try — the same shape as a literal.
+_NON_EXCEPTION_BUILTINS = frozenset(
+    name for name, obj in vars(builtins).items()
+    if isinstance(obj, type) and not issubclass(obj, BaseException))
+
+
 class _AliasMap(dict):
     """Alias map plus shape facts about assignment aliases.
 
     `invalid`: names whose assigned VALUE has an except-type shape CPython
-    rejects at matching time (a nested tuple, a union expression, a literal, a
-    call). `tuple_aliases`: names whose value is a (flat) tuple, so using such
-    a name as an ELEMENT of another tuple nests the tuple at runtime
-    (`except (REFUSALS,)`) and is likewise invalid.
+    rejects at matching time (a nested tuple, a list, a literal, a
+    non-exception builtin, a union/binop expression). `tuple_aliases`: names
+    whose value is a (flat) tuple, so using such a name as an ELEMENT of another
+    tuple nests the tuple at runtime (`except (REFUSALS,)`) and is likewise
+    invalid. A bare CALL RHS is deliberately NOT here: it might return a class
+    at runtime, so it stays opaque-but-armable (fail-closed on refusals).
     """
 
     def __init__(self, *args, **kwargs):
@@ -1141,9 +1162,9 @@ def _invalid_handler_type(node: ast.expr | None, aliases=None) -> bool:
                 return True
         return False
     if isinstance(node, ast.Name):
-        return node.id in invalid
+        return node.id in invalid or node.id in _NON_EXCEPTION_BUILTINS
     if isinstance(node, ast.Attribute):
-        return node.attr in invalid
+        return node.attr in invalid or node.attr in _NON_EXCEPTION_BUILTINS
     return True
 
 
@@ -1202,9 +1223,13 @@ def _assignment_shape(value: ast.expr, aliases: _AliasMap) -> tuple[bool, bool]:
     invalid = aliases.invalid
     tuple_aliases = aliases.tuple_aliases
     if isinstance(value, ast.Name):
-        return (value.id not in invalid), (value.id in tuple_aliases)
+        return ((value.id not in invalid
+                 and value.id not in _NON_EXCEPTION_BUILTINS),
+                (value.id in tuple_aliases))
     if isinstance(value, ast.Attribute):
-        return (value.attr not in invalid), (value.attr in tuple_aliases)
+        return ((value.attr not in invalid
+                 and value.attr not in _NON_EXCEPTION_BUILTINS),
+                (value.attr in tuple_aliases))
     if isinstance(value, ast.List):
         # A list is never a valid exception type at matching time (TypeError),
         # even though it is ordered like a tuple: invalid, and tuple-shaped so
@@ -1216,14 +1241,40 @@ def _assignment_shape(value: ast.expr, aliases: _AliasMap) -> tuple[bool, bool]:
             if isinstance(elt, ast.Tuple):
                 ok = False
             elif isinstance(elt, ast.Name):
-                ok = ok and elt.id not in invalid and elt.id not in tuple_aliases
+                ok = (ok and elt.id not in invalid
+                      and elt.id not in tuple_aliases
+                      and elt.id not in _NON_EXCEPTION_BUILTINS)
             elif isinstance(elt, ast.Attribute):
-                ok = ok and elt.attr not in invalid and elt.attr not in tuple_aliases
+                ok = (ok and elt.attr not in invalid
+                      and elt.attr not in tuple_aliases
+                      and elt.attr not in _NON_EXCEPTION_BUILTINS)
             else:
                 ok = False
         return ok, True
     return False, False
 
+
+
+def _definitely_not_class(node: ast.expr) -> bool:
+    """Is this RHS value KNOWN to be something no `except` clause can catch?
+
+    A literal (`R = None`, `R = 42`, `R = "x"`, `R = {}`), a comprehension, a
+    LIST (never a valid exception type), a TUPLE with a known non-class member
+    (`except (A, None)` is a `TypeError`), or an OPERATOR expression (`A | B`
+    is a `types.UnionType`, not a class) can never match, so `except R:` raises
+    `TypeError` while matching and replaces the refusal — the alias must be
+    INVALID, not merely opaque. A bare CALL (`R = tuple([...])`) is left
+    opaque-but-armable: it could return a class at runtime, so it still fails
+    closed on refusals without being rejected outright.
+    """
+    if isinstance(
+        node, ast.Constant | ast.Dict | ast.Set | ast.List | ast.ListComp
+        | ast.SetComp | ast.DictComp | ast.GeneratorExp | ast.JoinedStr
+        | ast.BinOp | ast.UnaryOp | ast.BoolOp | ast.Compare | ast.Lambda):
+        return True
+    if isinstance(node, ast.Tuple):
+        return any(_definitely_not_class(elt) for elt in node.elts)
+    return False
 
 
 def _expr_is_resolvable(node: ast.expr) -> bool:
@@ -1368,6 +1419,13 @@ def _refusal_aliases(tree: ast.Module) -> dict[str, frozenset[str]]:
                 # not arm a tuple clause. Direct `except R: raise` stays valid.
                 if name not in aliases.tuple_aliases:
                     aliases.tuple_aliases.add(name)
+                    changed = True
+                # A known non-class literal (`R = None`) can never match: a
+                # handler naming it is a TypeError at matching time, never an
+                # arm — unlike a call, which might still return a class.
+                if (value is not None and _definitely_not_class(value)
+                        and name not in aliases.invalid):
+                    aliases.invalid.add(name)
                     changed = True
                 continue
             resolved = frozenset(_expr_canonical_names(value, aliases) & known)
@@ -2218,6 +2276,27 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         "    except Exception:\n        pass\n")
     assert _swallowing_write_path_handlers(object_arm_then_swallow)[0] == [
         "caller:5"]
+    # A handler type that is a NON-EXCEPTION builtin (`except object:`) raises
+    # `TypeError` while matching, replacing the refusal: it is never an arm and
+    # is always reported, even with no following broad clause.
+    for builtin_arm_src in ("    except object:\n        pass\n",
+                            "    except int:\n        raise\n",
+                            "    except type:\n        pass\n"):
+        builtin_clause = ast.parse(prefix + builtin_arm_src)
+        assert _swallowing_write_path_handlers(builtin_clause)[0] == [
+            "caller:5"], builtin_arm_src
+    # ... and through an alias of the builtin.
+    builtin_alias = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "R = object\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except R:\n"
+        "        raise\n")
+    assert _swallowing_write_path_handlers(builtin_alias)[0] == ["caller:6"]
     # A group clause alone is NOT a swallow: the plain refusal propagates out.
     group_swallow = ast.parse(
         prefix + "    except ExceptionGroup:\n        pass\n")
@@ -2499,6 +2578,65 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         "    except R:\n"
         "        raise\n")
     assert _swallowing_write_path_handlers(list_rhs)[0] == ["caller:6"]
+
+    # A literal RHS (`R = None`) is KNOWN to be a non-class: `except R:` raises
+    # `TypeError` while matching, so it must never arm a try — a call RHS
+    # (`tuple([...])`) stays armable above because it can still return a class.
+    for literal in ("None", "42", "'x'", "{}"):
+        literal_alias = ast.parse(
+            "def _run(proj, cypher): pass\n"
+            "def writer(proj):\n"
+            "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+            f"R = {literal}\n"
+            "def caller(proj):\n"
+            "    try:\n"
+            "        writer(proj)\n"
+            "    except R:\n"
+            "        raise\n")
+        assert _swallowing_write_path_handlers(literal_alias)[0] == [
+            "caller:6"], literal
+
+    # A COMPOSITE RHS whose member is a known non-class (`R = (A, None)`, a
+    # list, a union expression) is the same TypeError as the literal case, not
+    # an opaque-but-armable call.
+    for composite in ("(DirectCacheWriteRefused, None)",
+                      "[DirectCacheWriteRefused, None]", "[1]", "(1,)",
+                      "'a' + 'b'", "1 + 1", "-1", "not flag",
+                      "CoordinationUnavailable | DirectCacheWriteRefused"):
+        composite_alias = ast.parse(
+            "def _run(proj, cypher): pass\n"
+            "def writer(proj):\n"
+            "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+            f"R = {composite}\n"
+            "def caller(proj):\n"
+            "    try:\n"
+            "        writer(proj)\n"
+            "    except R:\n"
+            "        raise\n")
+        assert _swallowing_write_path_handlers(composite_alias)[0] == [
+            "caller:6"], composite
+
+    # A writer whose mutating statement comes from an INTERPOLATION must stay
+    # in the write path: an unrenderable f-string is unknowable, not read-only.
+    interpolated_writer = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj, update_clause):\n"
+        "    _run(proj, f'MATCH (s:ContextSubscription) {update_clause}')\n"
+        "def caller(proj, update_clause):\n"
+        "    try:\n"
+        "        writer(proj, update_clause)\n"
+        "    except Exception:\n"
+        "        pass\n")
+    assert _swallowing_write_path_handlers(interpolated_writer)[0] == [
+        "caller:5"]
+
+    # The DERIVED write-path set fails closed: every declared writer is in it,
+    # an unrenderable local-variable interpolation stays in it (fail-closed),
+    # and a module-constant f-string still renders as the read it is.
+    write_path = _write_path_functions(_module_tree())
+    assert write_path >= _EXERCISED_WRITERS, sorted(write_path)
+    assert "count_subscriptions" in write_path
+    assert "_due_subscriptions" not in write_path, sorted(write_path)
 
     # Alternating aliases must CONVERGE (union-only fixed point); a
     # last-write-wins loop would spin forever and hang CI instead of failing.
